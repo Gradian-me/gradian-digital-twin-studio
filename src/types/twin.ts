@@ -721,7 +721,11 @@ export interface SpatialAsset {
   conditionScore: number; // 0-100
   lifecycle: LifecycleStatus;
   capexUsd: number;
+  budgetCapexUsd?: number;
   annualOpexUsd: number;
+  budgetAnnualOpexUsd?: number;
+  contingencyPct?: number;
+  costNotes?: string;
   energyKw: number;
   // Digital connectivity
   connectivity: {

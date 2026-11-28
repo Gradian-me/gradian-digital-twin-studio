@@ -2,9 +2,10 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Plus Jakarta Sans", "Vazirmatn", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", "Vazirmatn", ui-sans-serif, system-ui, sans-serif;
+  --font-persian: "Vazirmatn", "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Vazirmatn", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
@@ -15,6 +16,27 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Automatic Vazirmatn typography for Farsi / RTL mode and Persian text blocks */
+  html[lang="fa"],
+  html[lang="fa"] body,
+  html[lang="fa"] #root,
+  html[lang="fa"] h1,
+  html[lang="fa"] h2,
+  html[lang="fa"] h3,
+  html[lang="fa"] h4,
+  html[lang="fa"] button,
+  html[lang="fa"] input,
+  html[lang="fa"] textarea,
+  html[lang="fa"] select,
+  .font-persian {
+    font-family: var(--font-persian);
+    letter-spacing: 0;
+  }
+
+  html[lang="fa"] body {
+    line-height: 1.72;
   }
 
   html.dark body {
@@ -32,6 +54,12 @@
   h3,
   h4 {
     font-family: var(--font-display);
+  }
+
+  /* Keep technical codes, coordinates, and 3D/2D canvases cleanly LTR */
+  .ltr-isolate {
+    direction: ltr;
+    unicode-bidi: isolate;
   }
 
   /* Enforce crisp pointer cursor across every clickable control */

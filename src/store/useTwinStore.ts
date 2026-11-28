@@ -487,12 +487,19 @@ interface TwinState {
   // Snapping & Grid
   snap: SnapConfig;
 
-  // 5D Timeline & Analytics
+  // 5D Timeline, Cost Estimation & Analytics
   timelineDate: string; // YYYY-MM-DD
   compareDate: string | null;
   timelinePlaying: boolean;
   timelineSpeed: number;
   analyticsMetric: AnalyticsMetric;
+  fiveDMode: boolean;
+  fiveDMetric: 'variance' | 'capex' | 'tco5y' | 'opex';
+  fiveDPanelOpen: boolean;
+  fiveDBudgetFilter: 'all' | 'over' | 'warning' | 'nominal';
+  fiveDFacilityBudgetUsd: number;
+  fiveDEnergyRatePerKwh: number;
+  fiveDGlobalContingencyPct: number;
   validationIssues: ValidationIssue[];
 
   // Camera flight signal
@@ -517,7 +524,8 @@ interface TwinState {
   entityInfoAutoEligibility: boolean;
   entityInfoInitialTab: 'overview' | 'history' | 'relations' | 'risks' | 'sops' | 'fire' | null;
   vrSessionActive: boolean;
-  vrMode: 'off' | 'webxr' | 'stereo-preview';
+  vrMode: 'off' | 'webxr' | 'webxr-ar' | 'stereo-preview' | 'ar-passthrough';
+  xrRequestedKind: 'vr' | 'ar';
   vrToggleNonce: number;
 
   // Global Voice Command 3D Highlights
@@ -600,6 +608,16 @@ interface TwinState {
   setShowHvacOverlay: (show: boolean) => void;
   setHvacAhuFilter: (ahuId: string) => void;
   setShowFmeaIndicators: (show: boolean) => void;
+  setFiveDMode: (enabled: boolean) => void;
+  toggleFiveDMode: () => void;
+  setFiveDMetric: (metric: 'variance' | 'capex' | 'tco5y' | 'opex') => void;
+  setFiveDPanelOpen: (open: boolean) => void;
+  setFiveDBudgetFilter: (filter: 'all' | 'over' | 'warning' | 'nominal') => void;
+  updateFiveDSettings: (patch: {
+    facilityBudgetUsd?: number;
+    energyRatePerKwh?: number;
+    globalContingencyPct?: number;
+  }) => void;
   walkInsideRoom: (roomId: string) => void;
   setEditingFlowId: (flowId: string | null) => void;
   setUnitSystem: (unit: UnitSystem) => void;
@@ -786,7 +804,11 @@ interface TwinState {
   ) => void;
   clearVoiceHighlight: () => void;
   requestVrToggle: () => void;
-  setVrSessionState: (active: boolean, mode: 'off' | 'webxr' | 'stereo-preview') => void;
+  requestXrToggle: (kind?: 'vr' | 'ar') => void;
+  setVrSessionState: (
+    active: boolean,
+    mode: 'off' | 'webxr' | 'webxr-ar' | 'stereo-preview' | 'ar-passthrough'
+  ) => void;
 
   // IT Network Port & Cable Trace Overlay
   startNetworkTrace: (trace: NetworkTraceOverlay, mode: '2d' | '3d') => void;
@@ -999,6 +1021,13 @@ export const useTwinStore = create<TwinState>((set, get) => {
     timelinePlaying: false,
     timelineSpeed: 1,
     analyticsMetric: 'none',
+    fiveDMode: false,
+    fiveDMetric: 'variance',
+    fiveDPanelOpen: false,
+    fiveDBudgetFilter: 'all',
+    fiveDFacilityBudgetUsd: 0,
+    fiveDEnergyRatePerKwh: 0.14,
+    fiveDGlobalContingencyPct: 10,
     validationIssues: runSpatialValidation(initialScene),
 
     cameraCommand: null,
@@ -1016,6 +1045,7 @@ export const useTwinStore = create<TwinState>((set, get) => {
     voiceHighlightBanner: null,
     vrSessionActive: false,
     vrMode: 'off',
+    xrRequestedKind: 'vr',
     vrToggleNonce: 0,
     toast: null,
 
@@ -1454,6 +1484,37 @@ export const useTwinStore = create<TwinState>((set, get) => {
     setShowHvacOverlay: (showHvacOverlay) => set({ showHvacOverlay }),
     setHvacAhuFilter: (hvacAhuFilter) => set({ hvacAhuFilter }),
     setShowFmeaIndicators: (showFmeaIndicators) => set({ showFmeaIndicators }),
+    setFiveDMode: (fiveDMode) =>
+      set((s) => ({
+        fiveDMode,
+        fiveDPanelOpen: fiveDMode ? s.fiveDPanelOpen : false,
+      })),
+    toggleFiveDMode: () =>
+      set((s) => {
+        const next = !s.fiveDMode;
+        return {
+          fiveDMode: next,
+          fiveDPanelOpen: next,
+        };
+      }),
+    setFiveDMetric: (fiveDMetric) => set({ fiveDMetric }),
+    setFiveDPanelOpen: (fiveDPanelOpen) => set({ fiveDPanelOpen }),
+    setFiveDBudgetFilter: (fiveDBudgetFilter) => set({ fiveDBudgetFilter }),
+    updateFiveDSettings: (patch) =>
+      set((s) => ({
+        fiveDFacilityBudgetUsd:
+          patch.facilityBudgetUsd !== undefined
+            ? Math.max(0, patch.facilityBudgetUsd)
+            : s.fiveDFacilityBudgetUsd,
+        fiveDEnergyRatePerKwh:
+          patch.energyRatePerKwh !== undefined
+            ? Math.max(0.01, Math.min(2, patch.energyRatePerKwh))
+            : s.fiveDEnergyRatePerKwh,
+        fiveDGlobalContingencyPct:
+          patch.globalContingencyPct !== undefined
+            ? Math.max(0, Math.min(50, patch.globalContingencyPct))
+            : s.fiveDGlobalContingencyPct,
+      })),
     walkInsideRoom: (roomId) => {
       const { scene } = get();
       const rm = scene.rooms.find((r) => r.id === roomId);
@@ -4876,6 +4937,14 @@ export const useTwinStore = create<TwinState>((set, get) => {
 
     requestVrToggle: () =>
       set((s) => ({
+        xrRequestedKind: 'vr',
+        vrToggleNonce: s.vrToggleNonce + 1,
+        viewMode: s.viewMode === '2d' ? '3d-perspective' : s.viewMode,
+      })),
+
+    requestXrToggle: (kind = 'vr') =>
+      set((s) => ({
+        xrRequestedKind: kind,
         vrToggleNonce: s.vrToggleNonce + 1,
         viewMode: s.viewMode === '2d' ? '3d-perspective' : s.viewMode,
       })),

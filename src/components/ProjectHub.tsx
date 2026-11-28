@@ -36,6 +36,8 @@ import { navigateToRiskTarget } from './RiskFmeaCenter';
 import { useAuth } from '../context/AuthContext';
 import { MiniSparkline } from './TelemetryDashboard';
 import { UserAvatarMenu } from './UserAvatarMenu';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { useI18n } from '../store/useI18nStore';
 import { METRIC_PRESETS, type SensorDefinition } from '../types/telemetry';
 import type { DigitalTwinScene } from '../types/twin';
 import {
@@ -67,13 +69,19 @@ const ComplianceRadialGauge: React.FC<{ score: number; alarms: number; warnings:
   alarms,
   warnings,
 }) => {
+  const { t } = useI18n();
   const clamped = Math.max(0, Math.min(100, Math.round(score)));
   const r = 68;
   const cx = 90;
   const cy = 84;
   const circumference = Math.PI * r;
   const dashOffset = circumference * (1 - clamped / 100);
-  const statusLabel = alarms > 0 ? 'Attention Required' : warnings > 0 ? 'Minor Drift' : 'GMP Nominal';
+  const statusLabel =
+    alarms > 0
+      ? t.hub.attentionRequired
+      : warnings > 0
+        ? t.hub.minorDrift
+        : t.hub.gmpNominal;
   const statusColor = alarms > 0 ? 'text-rose-400' : warnings > 0 ? 'text-amber-400' : 'text-emerald-400';
 
   return (
@@ -115,6 +123,7 @@ const ComplianceRadialGauge: React.FC<{ score: number; alarms: number; warnings:
 };
 
 export const ProjectHub: React.FC = () => {
+  const { t } = useI18n();
   const scene = useTwinStore((s) => s.scene);
   const validationIssues = useTwinStore((s) => s.validationIssues);
   const theme = useTwinStore((s) => s.theme);
@@ -599,22 +608,24 @@ export const ProjectHub: React.FC = () => {
             className="hidden sm:flex items-center gap-1.5 h-9 px-3.5 rounded-xl gradian-violet-amber text-white text-xs font-semibold shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Maya AI
+            {t.toolbar.mayaAi}
           </button>
 
           <button
             onClick={() => setScreen('maya-life')}
             className="flex items-center gap-1.5 h-9 px-3 rounded-xl border border-violet-500/40 bg-violet-500/12 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-            title="Open MAYA Life 3D Companion & SOP Studio"
+            title={t.hub.mayaLifeCta}
           >
             <Bot className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">MAYA Life</span>
+            <span className="hidden md:inline">{t.toolbar.mayaLife}</span>
           </button>
+
+          <LanguageSwitcher variant="pill" />
 
           <button
             onClick={toggleTheme}
             className="h-9 w-9 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#191922] text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50 flex items-center justify-center transition-colors"
-            title={theme === 'dark' ? 'Switch to Light Workspace' : 'Switch to Dark Workspace'}
+            title={t.toolbar.themeToggle}
           >
             {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-violet-600" />}
           </button>

@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  DollarSign,
   DoorOpen,
   Grid3X3,
   GripVertical,
@@ -37,6 +38,8 @@ import { formatArea, formatLength } from '../utils/spatial';
 import { detectEnclosedWallPolygons } from '../utils/polygonSpaces';
 import { OPENING_DND_MIME, setActiveDraggedOpeningSubtype } from '../utils/openingPlacement';
 import { LightingDesignerPanel } from './LightingDesignerPanel';
+import { useI18n } from '../store/useI18nStore';
+import { evaluateFacilityCost5D } from '../utils/cost5d';
 import type { MaterialDef } from '../types/twin';
 
 type StudioPopover =
@@ -88,6 +91,12 @@ export const DesignStudioBar: React.FC = () => {
   const snap = useTwinStore((s) => s.snap);
   const measurePoints = useTwinStore((s) => s.measurePoints);
   const showHvacOverlay = useTwinStore((s) => s.showHvacOverlay);
+  const fiveDMode = useTwinStore((s) => s.fiveDMode);
+  const fiveDPanelOpen = useTwinStore((s) => s.fiveDPanelOpen);
+  const fiveDGlobalContingencyPct = useTwinStore((s) => s.fiveDGlobalContingencyPct);
+  const fiveDEnergyRatePerKwh = useTwinStore((s) => s.fiveDEnergyRatePerKwh);
+  const fiveDFacilityBudgetUsd = useTwinStore((s) => s.fiveDFacilityBudgetUsd);
+  const { t } = useI18n();
 
   const setActiveTool = useTwinStore((s) => s.setActiveTool);
   const setTransformMode = useTwinStore((s) => s.setTransformMode);
@@ -107,6 +116,8 @@ export const DesignStudioBar: React.FC = () => {
   const setUnitSystem = useTwinStore((s) => s.setUnitSystem);
   const clearMeasure = useTwinStore((s) => s.clearMeasure);
   const setShowHvacOverlay = useTwinStore((s) => s.setShowHvacOverlay);
+  const toggleFiveDMode = useTwinStore((s) => s.toggleFiveDMode);
+  const setFiveDPanelOpen = useTwinStore((s) => s.setFiveDPanelOpen);
   const selectEntity = useTwinStore((s) => s.selectEntity);
   const setRightPanelOpen = useTwinStore((s) => s.setRightPanelOpen);
   const setRightTab = useTwinStore((s) => s.setRightTab);
@@ -114,6 +125,22 @@ export const DesignStudioBar: React.FC = () => {
   const paintSurfaceWithMaterial = useTwinStore((s) => s.paintSurfaceWithMaterial);
   const scanFloorPolygonSpaces = useTwinStore((s) => s.scanFloorPolygonSpaces);
   const showToast = useTwinStore((s) => s.showToast);
+
+  const fiveDOverCount = useMemo(() => {
+    if (!fiveDMode) return 0;
+    return evaluateFacilityCost5D(scene, activeFloorId, {
+      globalContingencyPct: fiveDGlobalContingencyPct,
+      energyRatePerKwh: fiveDEnergyRatePerKwh,
+      facilityBudgetUsd: fiveDFacilityBudgetUsd,
+    }).overCount;
+  }, [
+    fiveDMode,
+    scene,
+    activeFloorId,
+    fiveDGlobalContingencyPct,
+    fiveDEnergyRatePerKwh,
+    fiveDFacilityBudgetUsd,
+  ]);
 
   const detectedPolygonSpaces = useMemo(
     () => detectEnclosedWallPolygons(scene.walls, scene.rooms, activeFloorId),
@@ -1001,6 +1028,53 @@ export const DesignStudioBar: React.FC = () => {
           <Wind className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden xl:inline">HVAC</span>
         </button>
+
+        {/* 5D COST ESTIMATION VISUALIZER TOGGLE */}
+        <div className="flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              const willEnable = !fiveDMode;
+              toggleFiveDMode();
+              setOpenPopover('none');
+              showToast(
+                willEnable
+                  ? '5D Cost Mode ON — Budget alerts overlaid on 3D assets'
+                  : '5D Cost Mode OFF',
+                willEnable ? 'success' : 'info'
+              );
+            }}
+            title="Toggle 5D Cost Estimation & Budget Alert 3D Overlay"
+            className={`h-8 px-2.5 border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+              fiveDMode
+                ? 'rounded-l-lg border-emerald-500 bg-emerald-600 text-white'
+                : 'rounded-lg border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#181820] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <DollarSign className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.fiveD.modeLabel}</span>
+            {fiveDMode && fiveDOverCount > 0 && (
+              <span className="px-1 py-0.5 rounded bg-red-600 text-white text-[9px] font-mono tabular-nums leading-none">
+                {fiveDOverCount}
+              </span>
+            )}
+          </button>
+          {fiveDMode && (
+            <button
+              type="button"
+              onClick={() => setFiveDPanelOpen(!fiveDPanelOpen)}
+              title={t.fiveD.costManager}
+              className={`h-8 px-2 rounded-r-lg border-y border-r text-[10px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                fiveDPanelOpen
+                  ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                  : 'border-emerald-500/50 bg-zinc-50 dark:bg-[#181820] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span className="hidden lg:inline">{t.fiveD.costManager}</span>
+              <span className="lg:hidden">$</span>
+            </button>
+          )}
+        </div>
 
         {/* LIGHTING & WALL SWITCH DESIGNER */}
         <div className="relative shrink-0">

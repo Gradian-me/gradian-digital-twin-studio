@@ -23,6 +23,7 @@ import {
   MapPin,
   MessageSquarePlus,
   Mic,
+  Pause,
   Play,
   RefreshCw,
   Send,
@@ -31,6 +32,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  Volume2,
   Wand2,
   Wind,
   X,
@@ -40,7 +42,14 @@ import { useMayaStore, type MayaDrawerMessage } from '../store/useMayaStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { evaluateProductionLine, useGmpStore } from '../store/useGmpStore';
 import { getTargetFmeaSummary, useRiskIncidentStore } from '../store/useRiskIncidentStore';
+import {
+  containsPersianOrArabic,
+  detectTextDirection,
+  useI18n,
+} from '../store/useI18nStore';
 import { useMayaTranscribe } from '../hooks/useMayaTranscribe';
+import { stripMarkdownForSpeech, useMayaTts } from '../hooks/useMayaTts';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { OBJECT_LIBRARY } from '../data/objectLibrary';
 import { DEFAULT_MATERIALS } from '../data/materialsLibrary';
 import { fetchApiJson } from '../utils/safeJson';
@@ -430,6 +439,8 @@ export const MayaChatDrawer: React.FC = () => {
   const updateDrawerMessage = useMayaStore((s) => s.updateDrawerMessage);
   const clearActiveDrawerThread = useMayaStore((s) => s.clearActiveDrawerThread);
 
+  const { t, language, dir, descriptor } = useI18n();
+
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [showTemplatesTray, setShowTemplatesTray] = useState(true);
@@ -443,6 +454,10 @@ export const MayaChatDrawer: React.FC = () => {
       setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
       showToast('Voice transcribed with Gemini 3.5 Transcribe', 'success');
     },
+    onError: (msg) => showToast(msg, 'error'),
+  });
+
+  const tts = useMayaTts({
     onError: (msg) => showToast(msg, 'error'),
   });
 
@@ -734,6 +749,8 @@ export const MayaChatDrawer: React.FC = () => {
         body: JSON.stringify({
           firstUserMessage,
           firstAssistantReply: firstAssistantReply?.slice(0, 320),
+          language,
+          languageName: descriptor.aiLanguageName,
         }),
       });
       if (!res.ok) return;
@@ -780,6 +797,8 @@ export const MayaChatDrawer: React.FC = () => {
             history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.content })),
             facilitySummary,
             telemetrySummary,
+            language,
+            languageName: descriptor.aiLanguageName,
           }),
         },
         'Maya is momentarily busy. Please click Retry.'
@@ -1208,7 +1227,7 @@ export const MayaChatDrawer: React.FC = () => {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h2 className="text-sm font-bold text-zinc-900 dark:text-white truncate">
-                  {activeThread?.title || 'Maya AI Map Studio'}
+                  {activeThread?.title || t.mayaChat.studioTitle}
                 </h2>
               </div>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
@@ -1219,6 +1238,7 @@ export const MayaChatDrawer: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <LanguageSwitcher variant="compact" />
             <button
               type="button"
               onClick={() => setShowThreadsPanel((v) => !v)}
@@ -1346,7 +1366,12 @@ export const MayaChatDrawer: React.FC = () => {
               className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
             >
               {msg.role === 'user' ? (
-                <div className="max-w-[88%] px-4 py-2.5 rounded-2xl rounded-br-md bg-violet-600 text-white text-xs leading-relaxed shadow-sm">
+                <div
+                  dir={detectTextDirection(msg.content)}
+                  className={`max-w-[88%] px-4 py-2.5 rounded-2xl rounded-br-md bg-violet-600 text-white text-xs leading-relaxed shadow-sm ${
+                    containsPersianOrArabic(msg.content) ? 'font-persian text-right' : ''
+                  }`}
+                >
                   {msg.content}
                 </div>
               ) : (
@@ -1357,19 +1382,60 @@ export const MayaChatDrawer: React.FC = () => {
                       : 'bg-white dark:bg-[#17171F] border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  {msg.highlightTitle && (
-                    <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-zinc-200/80 dark:border-zinc-800">
-                      <span className="text-xs font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
-                        <Wand2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        {msg.highlightTitle}
-                      </span>
+                  <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-zinc-200/80 dark:border-zinc-800">
+                    <span
+                      dir={detectTextDirection(msg.highlightTitle || 'MAYA')}
+                      className={`text-xs font-bold text-zinc-900 dark:text-white flex items-center gap-1.5 min-w-0 truncate ${
+                        containsPersianOrArabic(msg.highlightTitle || '') ? 'font-persian' : ''
+                      }`}
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="truncate">{msg.highlightTitle || 'MAYA'}</span>
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {msg.modelUsed && (
-                        <span className="text-[9.5px] font-mono text-zinc-400 shrink-0">
+                        <span className="hidden sm:inline text-[9.5px] font-mono text-zinc-400">
                           {msg.modelUsed}
                         </span>
                       )}
+                      {!msg.error && (
+                        <button
+                          type="button"
+                          disabled={tts.loadingId === `drawer-${msg.id}`}
+                          onClick={() => {
+                            const msgLang = containsPersianOrArabic(msg.content) ? 'fa' : language;
+                            const spoken = stripMarkdownForSpeech(msg.content, msgLang);
+                            if (!spoken) return;
+                            void tts.speak({
+                              id: `drawer-${msg.id}`,
+                              label: msg.highlightTitle || 'MAYA',
+                              text: spoken,
+                              language: msgLang,
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                            tts.speakingId === `drawer-${msg.id}` && tts.isPlaying
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-violet-600 hover:text-white'
+                          }`}
+                          title={t.mayaLife.listen}
+                        >
+                          {tts.loadingId === `drawer-${msg.id}` ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : tts.speakingId === `drawer-${msg.id}` && tts.isPlaying ? (
+                            <Pause className="w-3 h-3" />
+                          ) : (
+                            <Volume2 className="w-3 h-3" />
+                          )}
+                          <span>
+                            {tts.speakingId === `drawer-${msg.id}` && tts.isPlaying
+                              ? t.mayaLife.pause
+                              : t.mayaLife.listen}
+                          </span>
+                        </button>
+                      )}
                     </div>
-                  )}
+                  </div>
 
                   {/* Safe Formatted Markdown with Clickable 3D Entity Codes */}
                   <RichMarkdownBlock
@@ -1933,6 +1999,7 @@ export const MayaChatDrawer: React.FC = () => {
             <textarea
               ref={inputRef}
               rows={2}
+              dir={detectTextDirection(input, dir)}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -1943,23 +2010,25 @@ export const MayaChatDrawer: React.FC = () => {
               }}
               placeholder={
                 transcribe.isRecording
-                  ? 'Listening to your voice... click Insert or Send'
-                  : 'Ask Maya or tap Mic to dictate GMP, FMEA, HVAC, or room queries...'
+                  ? t.mayaLife.listening
+                  : t.mayaChat.placeholder
               }
-              className="flex-1 bg-transparent px-2 py-1 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 resize-none focus:outline-none max-h-28"
+              className={`flex-1 bg-transparent px-2 py-1 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 resize-none focus:outline-none max-h-28 ${
+                containsPersianOrArabic(input) || language === 'fa' ? 'font-persian' : ''
+              }`}
             />
             <button
               onClick={() => sendMessage()}
               disabled={loading || !input.trim()}
               className="p-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white transition-colors shrink-0 cursor-pointer"
-              title="Send to Maya (Enter)"
+              title={t.mayaChat.send}
             >
               <Send className="w-4 h-4" />
             </button>
           </div>
           <div className="flex items-center justify-between text-[10.5px] text-zinc-500 px-1">
-            <span>Enter to send · Tap Mic for Gemini 3.5 Transcribe</span>
-            <span>All map edits support 1-click Undo</span>
+            <span>{t.mayaChat.hint}</span>
+            <span>{language === 'fa' ? 'تمام تغییرات نقشه قابل بازگشت هستند' : 'All map edits support 1-click Undo'}</span>
           </div>
         </footer>
       </aside>

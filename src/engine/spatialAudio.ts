@@ -243,6 +243,13 @@ export class FacilitySpatialAudioEngine {
   private lastListenerZ = 0;
   private lastListenerYaw = 0;
   private lastListenerPitch = 0;
+  private lastUpdateWallMs = 0;
+  private lastProcessedX = NaN;
+  private lastProcessedY = NaN;
+  private lastProcessedZ = NaN;
+  private lastProcessedYaw = NaN;
+  private lastProcessedPitch = NaN;
+  private visibilityHandler: (() => void) | null = null;
   private lastTelemetry: NearbyAudioTelemetry = {
     active: false,
     dominantLabel: 'Ambient Quiet',
@@ -254,7 +261,23 @@ export class FacilitySpatialAudioEngine {
     ventilationSources: 0,
   };
 
-  private readonly MAX_VOICES = 10;
+  private readonly isConstrainedDevice =
+    typeof window !== 'undefined' &&
+    ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      (typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 4) <= 4));
+
+  // Cap voices to prevent Web Audio thread saturation / crashes on mobile & low-core devices
+  private readonly MAX_VOICES = this.isConstrainedDevice ? 4 : 6;
+
+  private scheduleParam(param: AudioParam, value: number, now: number, tc: number): void {
+    if (!Number.isFinite(value)) return;
+    try {
+      param.cancelScheduledValues(now);
+      param.setTargetAtTime(value, now, tc);
+    } catch {
+      param.value = value;
+    }
+  }
 
   private ensureContext(): boolean {
     if (this.ctx) return true;
@@ -270,12 +293,27 @@ export class FacilitySpatialAudioEngine {
       master.connect(ctx.destination);
       this.masterGain = master;
 
-      this.noiseBuffer = createPinkNoiseBuffer(ctx, 3);
+      this.noiseBuffer = createPinkNoiseBuffer(ctx, 2);
 
-      // Build reusable HRTF spatial voice pool (prevents GC or oscillator leaks)
+      // Pause AudioContext automatically when tab is backgrounded to avoid CPU drain/crashes
+      if (typeof document !== 'undefined' && !this.visibilityHandler) {
+        this.visibilityHandler = () => {
+          if (!this.ctx) return;
+          if (document.hidden) {
+            if (this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+          } else if (this.enabled && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        };
+        document.addEventListener('visibilitychange', this.visibilityHandler);
+      }
+
+      // Build reusable spatial voice pool (prevents GC or oscillator leaks).
+      // Reserve heavy HRTF convolution for top 2 nearest voices on desktop only;
+      // use lightweight equalpower 3D panning on mobile & secondary voices.
       for (let i = 0; i < this.MAX_VOICES; i++) {
         const panner = ctx.createPanner();
-        panner.panningModel = 'HRTF';
+        panner.panningModel = !this.isConstrainedDevice && i < 2 ? 'HRTF' : 'equalpower';
         panner.distanceModel = this.settings.machinery.distanceModel;
         panner.refDistance = this.settings.machinery.refDistance;
         panner.maxDistance = this.settings.machinery.maxDistance;
@@ -388,7 +426,8 @@ export class FacilitySpatialAudioEngine {
         this.lastListenerY,
         this.lastListenerZ,
         this.lastListenerYaw,
-        this.lastListenerPitch
+        this.lastListenerPitch,
+        true
       );
     }
   }
@@ -511,7 +550,14 @@ export class FacilitySpatialAudioEngine {
     this.descriptors = next;
   }
 
-  public updateListener(x: number, y: number, z: number, yaw: number, pitch: number): void {
+  public updateListener(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    pitch: number,
+    force = false
+  ): void {
     this.lastListenerX = x;
     this.lastListenerY = y;
     this.lastListenerZ = z;
@@ -519,6 +565,27 @@ export class FacilitySpatialAudioEngine {
     this.lastListenerPitch = pitch;
 
     if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+
+    // Throttle to ~12Hz and skip micro-jitter updates to prevent AudioParam automation queue leaks
+    const wallNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!force) {
+      if (wallNow - this.lastUpdateWallMs < 80) return;
+      const posDelta =
+        Math.abs(x - this.lastProcessedX) +
+        Math.abs(y - this.lastProcessedY) +
+        Math.abs(z - this.lastProcessedZ);
+      const rotDelta =
+        Math.abs(yaw - this.lastProcessedYaw) + Math.abs(pitch - this.lastProcessedPitch);
+      if (Number.isFinite(posDelta) && posDelta < 0.04 && rotDelta < 0.02) {
+        return;
+      }
+    }
+    this.lastUpdateWallMs = wallNow;
+    this.lastProcessedX = x;
+    this.lastProcessedY = y;
+    this.lastProcessedZ = z;
+    this.lastProcessedYaw = yaw;
+    this.lastProcessedPitch = pitch;
 
     const now = this.ctx.currentTime;
     const listener = this.ctx.listener;
@@ -530,15 +597,15 @@ export class FacilitySpatialAudioEngine {
     const fz = -Math.cos(yaw) * cosP;
 
     if (listener.positionX) {
-      listener.positionX.setTargetAtTime(x, now, 0.04);
-      listener.positionY.setTargetAtTime(y, now, 0.04);
-      listener.positionZ.setTargetAtTime(z, now, 0.04);
-      listener.forwardX.setTargetAtTime(fx, now, 0.04);
-      listener.forwardY.setTargetAtTime(fy, now, 0.04);
-      listener.forwardZ.setTargetAtTime(fz, now, 0.04);
-      listener.upX.setTargetAtTime(0, now, 0.04);
-      listener.upY.setTargetAtTime(1, now, 0.04);
-      listener.upZ.setTargetAtTime(0, now, 0.04);
+      this.scheduleParam(listener.positionX, x, now, 0.05);
+      this.scheduleParam(listener.positionY, y, now, 0.05);
+      this.scheduleParam(listener.positionZ, z, now, 0.05);
+      this.scheduleParam(listener.forwardX, fx, now, 0.05);
+      this.scheduleParam(listener.forwardY, fy, now, 0.05);
+      this.scheduleParam(listener.forwardZ, fz, now, 0.05);
+      this.scheduleParam(listener.upX, 0, now, 0.05);
+      this.scheduleParam(listener.upY, 1, now, 0.05);
+      this.scheduleParam(listener.upZ, 0, now, 0.05);
     } else {
       listener.setPosition(x, y, z);
       listener.setOrientation(fx, fy, fz, 0, 1, 0);
@@ -564,8 +631,12 @@ export class FacilitySpatialAudioEngine {
 
       const effRef = Math.max(0.4, cfg.refDistance * d.distanceScale);
       const effMax = Math.max(effRef + 1.0, cfg.maxDistance * d.distanceScale);
-      const dist = Math.hypot(d.x - x, (d.y - y) * 0.6, d.z - z);
-      if (dist > effMax) continue;
+      const dx = d.x - x;
+      const dy = (d.y - y) * 0.6;
+      const dz = d.z - z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > effMax * effMax) continue;
+      const dist = Math.sqrt(distSq);
 
       const attenuation = computeSpatialAttenuation(dist, {
         ...cfg,
@@ -598,8 +669,10 @@ export class FacilitySpatialAudioEngine {
       const v = this.voices[i];
       const item = activeList[i];
       if (!item) {
-        v.assignedId = null;
-        v.gain.gain.setTargetAtTime(0.0001, now, 0.14);
+        if (v.assignedId !== null || force) {
+          v.assignedId = null;
+          this.scheduleParam(v.gain.gain, 0.0001, now, 0.14);
+        }
         continue;
       }
 
@@ -611,49 +684,47 @@ export class FacilitySpatialAudioEngine {
       else machinerySources++;
 
       if (v.panner.positionX) {
-        v.panner.positionX.setTargetAtTime(d.x, now, 0.05);
-        v.panner.positionY.setTargetAtTime(d.y, now, 0.05);
-        v.panner.positionZ.setTargetAtTime(d.z, now, 0.05);
+        this.scheduleParam(v.panner.positionX, d.x, now, 0.06);
+        this.scheduleParam(v.panner.positionY, d.y, now, 0.06);
+        this.scheduleParam(v.panner.positionZ, d.z, now, 0.06);
       } else {
         v.panner.setPosition(d.x, d.y, d.z);
       }
-      // Apply user's exact distance falloff curve & rolloff parameters directly to the Web Audio HRTF PannerNode
       if (v.panner.distanceModel !== model) {
         v.panner.distanceModel = model;
       }
-      v.panner.refDistance = effRef;
-      v.panner.maxDistance = effMax;
-      v.panner.rolloffFactor = rolloff;
+      if (v.panner.refDistance !== effRef) v.panner.refDistance = effRef;
+      if (v.panner.maxDistance !== effMax) v.panner.maxDistance = effMax;
+      if (v.panner.rolloffFactor !== rolloff) v.panner.rolloffFactor = rolloff;
 
       if (v.assignedId !== d.id) {
         v.assignedId = d.id;
         v.category = d.category;
-        v.osc1.frequency.setTargetAtTime(d.baseFreq, now, 0.12);
-        v.osc2.frequency.setTargetAtTime(d.baseFreq * 2.01, now, 0.12);
-        v.noiseFilter.frequency.setTargetAtTime(d.filterFreq, now, 0.12);
+        this.scheduleParam(v.osc1.frequency, d.baseFreq, now, 0.12);
+        this.scheduleParam(v.osc2.frequency, d.baseFreq * 2.01, now, 0.12);
+        this.scheduleParam(v.noiseFilter.frequency, d.filterFreq, now, 0.12);
 
         if (d.category === 'hvac') {
-          v.oscGain.gain.setTargetAtTime(0.04, now, 0.12);
-          v.noiseGain.gain.setTargetAtTime(0.56, now, 0.12);
-          v.noiseFilter.Q.setTargetAtTime(0.75, now, 0.12);
+          this.scheduleParam(v.oscGain.gain, 0.04, now, 0.12);
+          this.scheduleParam(v.noiseGain.gain, 0.56, now, 0.12);
+          this.scheduleParam(v.noiseFilter.Q, 0.75, now, 0.12);
         } else if (d.category === 'server') {
-          v.oscGain.gain.setTargetAtTime(0.12, now, 0.12);
-          v.noiseGain.gain.setTargetAtTime(0.42, now, 0.12);
-          v.noiseFilter.Q.setTargetAtTime(1.8, now, 0.12);
+          this.scheduleParam(v.oscGain.gain, 0.12, now, 0.12);
+          this.scheduleParam(v.noiseGain.gain, 0.42, now, 0.12);
+          this.scheduleParam(v.noiseFilter.Q, 1.8, now, 0.12);
         } else if (d.category === 'chiller') {
-          v.oscGain.gain.setTargetAtTime(0.28, now, 0.12);
-          v.noiseGain.gain.setTargetAtTime(0.22, now, 0.12);
-          v.noiseFilter.Q.setTargetAtTime(1.2, now, 0.12);
+          this.scheduleParam(v.oscGain.gain, 0.28, now, 0.12);
+          this.scheduleParam(v.noiseGain.gain, 0.22, now, 0.12);
+          this.scheduleParam(v.noiseFilter.Q, 1.2, now, 0.12);
         } else {
-          v.oscGain.gain.setTargetAtTime(0.21, now, 0.12);
-          v.noiseGain.gain.setTargetAtTime(0.24, now, 0.12);
-          v.noiseFilter.Q.setTargetAtTime(1.1, now, 0.12);
+          this.scheduleParam(v.oscGain.gain, 0.21, now, 0.12);
+          this.scheduleParam(v.noiseGain.gain, 0.24, now, 0.12);
+          this.scheduleParam(v.noiseFilter.Q, 1.1, now, 0.12);
         }
       }
 
-      // Feed pre-panner source amplitude (PannerNode performs true 3D HRTF distance rolloff + binaural ITD/ILD)
       const prePannerGain = Math.min(0.65, d.baseGain * cfg.volume * 1.15);
-      v.gain.gain.setTargetAtTime(Math.max(0.0001, prePannerGain), now, 0.1);
+      this.scheduleParam(v.gain.gain, Math.max(0.0001, prePannerGain), now, 0.1);
     }
 
     const top = activeList[0];
@@ -694,6 +765,15 @@ export class FacilitySpatialAudioEngine {
       flt.Q.setValueAtTime(0.8, now);
       src.connect(flt);
       flt.connect(g);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          flt.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
       src.start(now);
       src.stop(now + 0.75);
     } else {
@@ -703,6 +783,14 @@ export class FacilitySpatialAudioEngine {
       osc.frequency.exponentialRampToValueAtTime(92, now + 0.35);
       osc.frequency.exponentialRampToValueAtTime(64, now + 0.7);
       osc.connect(g);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
       osc.start(now);
       osc.stop(now + 0.75);
     }
@@ -721,6 +809,14 @@ export class FacilitySpatialAudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
     osc.connect(g);
     g.connect(this.masterGain);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     osc.start(now);
     osc.stop(now + 0.24);
   }
@@ -737,6 +833,14 @@ export class FacilitySpatialAudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
     osc.connect(g);
     g.connect(this.masterGain);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     osc.start(now);
     osc.stop(now + 0.065);
   }
@@ -751,8 +855,43 @@ export class FacilitySpatialAudioEngine {
 
   public dispose(): void {
     this.enabled = false;
+    if (typeof document !== 'undefined' && this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+    for (const v of this.voices) {
+      try {
+        v.osc1.stop();
+        v.osc2.stop();
+        v.noiseSrc.stop();
+        v.lfo.stop();
+      } catch {
+        // ignore already stopped
+      }
+      try {
+        v.osc1.disconnect();
+        v.osc2.disconnect();
+        v.oscGain.disconnect();
+        v.noiseSrc.disconnect();
+        v.noiseFilter.disconnect();
+        v.noiseGain.disconnect();
+        v.lfo.disconnect();
+        v.lfoGain.disconnect();
+        v.gain.disconnect();
+        v.panner.disconnect();
+      } catch {
+        // ignore
+      }
+    }
     this.voices = [];
     this.descriptors = [];
+    if (this.masterGain) {
+      try {
+        this.masterGain.disconnect();
+      } catch {
+        // ignore
+      }
+    }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

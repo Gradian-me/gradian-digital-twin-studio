@@ -72,6 +72,8 @@ import { useAclStore, computeEffectivePermissions, getActiveAclUser } from '../s
 import { useAuth } from '../context/AuthContext';
 import { UserAvatarMenu } from './UserAvatarMenu';
 import { GlobalVoiceCommandListener } from './GlobalVoiceCommandListener';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { useI18n } from '../store/useI18nStore';
 import type { OrthoPreset, ToolMode } from '../types/twin';
 
 interface IconTooltipProps {
@@ -117,7 +119,10 @@ const IconTooltip: React.FC<IconTooltipProps> = ({
 };
 
 export const TopToolbar: React.FC = () => {
+  const { t } = useI18n();
   const scene = useTwinStore((s) => s.scene);
+  const requestXrToggle = useTwinStore((s) => s.requestXrToggle);
+  const vrMode = useTwinStore((s) => s.vrMode);
   const activeFloorId = useTwinStore((s) => s.activeFloorId);
   const activeBuildingId = useTwinStore((s) => s.activeBuildingId);
   const drillLevel = useTwinStore((s) => s.drillLevel);
@@ -631,7 +636,7 @@ export const TopToolbar: React.FC = () => {
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
               }`}
             >
-              2D
+              {t.toolbar.mode2d}
             </button>
           </IconTooltip>
           <IconTooltip label="3D Perspective Digital Twin">
@@ -644,7 +649,7 @@ export const TopToolbar: React.FC = () => {
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
               }`}
             >
-              3D
+              {t.toolbar.mode3d}
             </button>
           </IconTooltip>
           <IconTooltip label="3D Orthographic Presets" className="hidden md:inline-flex">
@@ -953,25 +958,68 @@ export const TopToolbar: React.FC = () => {
         </IconTooltip>
 
         {/* WebXR VR Immersion Icon */}
-        <IconTooltip label={vrSessionActive ? 'Exit VR Immersion' : 'VR Immersion Session'} className="hidden lg:inline-flex">
+        <IconTooltip
+          label={
+            vrSessionActive && (vrMode === 'webxr' || vrMode === 'stereo-preview')
+              ? t.toolbar.exitVr
+              : t.toolbar.vrMode
+          }
+          className="hidden lg:inline-flex"
+        >
           <button
             type="button"
             onClick={() => {
               if (!vrSessionActive && viewMode === '2d') {
                 setViewMode('3d-perspective');
-                setTimeout(() => requestVrToggle(), 80);
+                setTimeout(() => requestXrToggle('vr'), 80);
               } else {
-                requestVrToggle();
+                requestXrToggle('vr');
               }
             }}
-            aria-label="VR Immersion"
+            aria-label={t.toolbar.vrMode}
             className={`flex items-center justify-center h-9 w-9 rounded-xl border transition-colors cursor-pointer ${
-              vrSessionActive
+              vrSessionActive && (vrMode === 'webxr' || vrMode === 'stereo-preview')
                 ? 'border-cyan-400 bg-cyan-500 text-zinc-950 shadow-sm'
                 : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-[#18181F] text-zinc-700 dark:text-zinc-200 hover:border-cyan-500'
             }`}
           >
-            <Glasses className={`w-4 h-4 ${vrSessionActive ? 'text-zinc-950' : 'text-cyan-500'}`} />
+            <Glasses
+              className={`w-4 h-4 ${
+                vrSessionActive && (vrMode === 'webxr' || vrMode === 'stereo-preview')
+                  ? 'text-zinc-950'
+                  : 'text-cyan-500'
+              }`}
+            />
+          </button>
+        </IconTooltip>
+
+        {/* WebXR AR Mode Icon */}
+        <IconTooltip
+          label={
+            vrSessionActive && (vrMode === 'webxr-ar' || vrMode === 'ar-passthrough')
+              ? t.toolbar.exitAr
+              : t.toolbar.arMode
+          }
+          className="hidden xl:inline-flex"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (!vrSessionActive && viewMode === '2d') {
+                setViewMode('3d-perspective');
+                setTimeout(() => requestXrToggle('ar'), 80);
+              } else {
+                requestXrToggle('ar');
+              }
+            }}
+            aria-label={t.toolbar.arMode}
+            className={`flex items-center justify-center h-9 px-2 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer ${
+              vrSessionActive && (vrMode === 'webxr-ar' || vrMode === 'ar-passthrough')
+                ? 'border-emerald-400 bg-emerald-500 text-zinc-950 shadow-sm'
+                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-[#18181F] text-emerald-500 hover:border-emerald-500'
+            }`}
+          >
+            AR
           </button>
         </IconTooltip>
       </div>
@@ -1037,15 +1085,15 @@ export const TopToolbar: React.FC = () => {
         </IconTooltip>
 
         {/* Maya AI Icon Button */}
-        <IconTooltip label="Maya AI Twin Copilot">
+        <IconTooltip label={t.toolbar.mayaAi}>
           <button
             type="button"
             onClick={() => setShowMayaChat(!showMayaChat)}
-            aria-label="Maya AI Twin Copilot"
+            aria-label={t.toolbar.mayaAi}
             className="flex items-center justify-center gap-1.5 h-9 w-9 2xl:w-auto 2xl:px-3 rounded-xl gradian-violet-amber text-white text-xs font-semibold shadow-sm hover:opacity-95 transition-opacity shrink-0 cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            <span className="hidden 2xl:inline">Maya AI</span>
+            <span className="hidden 2xl:inline">{t.toolbar.mayaAi}</span>
           </button>
         </IconTooltip>
 
@@ -1533,6 +1581,9 @@ export const TopToolbar: React.FC = () => {
             </div>
           )}
         </div>
+
+        {/* Extensible Multi-Language Switcher (EN / فارسی) */}
+        <LanguageSwitcher variant="compact" />
 
         {/* Logged-in User Avatar, Online/Offline Status Indicator & Profile/ACL Menu */}
         <UserAvatarMenu onCloudSync={handleCloudSave} savingCloud={savingCloud} />

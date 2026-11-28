@@ -40,13 +40,16 @@ import { ResourceSchedulingModal } from './components/ResourceSchedulingModal';
 import { EntityInfoModal } from './components/EntityInfoModal';
 import { RiskFmeaModal } from './components/RiskFmeaCenter';
 import { AssetCompliancePdfModal } from './components/AssetCompliancePdfModal';
+import { FiveDCostPanel } from './components/FiveDCostPanel';
 import { useTelemetryStore } from './store/useTelemetryStore';
 import { useGmpStore } from './store/useGmpStore';
 import { useRiskIncidentStore } from './store/useRiskIncidentStore';
 import { useAclStore, canCurrentUserEditSpatial } from './store/useAclStore';
+import { useI18n } from './store/useI18nStore';
 import { useAppRouter } from './utils/appRouter';
 
 const WorkspaceShell: React.FC = () => {
+  const { language, dir } = useI18n();
   const screen = useTwinStore((s) => s.screen);
   const theme = useTwinStore((s) => s.theme);
   const viewMode = useTwinStore((s) => s.viewMode);
@@ -63,6 +66,8 @@ const WorkspaceShell: React.FC = () => {
   const sceneAssetCount = useTwinStore((s) => s.scene.assets.length);
   const autoSaveEnabled = useTwinStore((s) => s.autoSaveEnabled);
   const streamRunning = useTelemetryStore((s) => s.streamRunning);
+  const telemetryDashboardOpen = useTelemetryStore((s) => s.dashboardOpen);
+  const telemetryHeatmapActive = useTelemetryStore((s) => s.heatmapMetric !== 'none');
   const telemetryLastUpdated = useTelemetryStore((s) => s.serverTime);
   const workspaceMode = useTwinStore((s) => s.workspaceMode);
   const aclUsers = useAclStore((s) => s.users);
@@ -94,6 +99,13 @@ const WorkspaceShell: React.FC = () => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
+  // Sync active UI language, RTL/LTR direction, and Vazirmatn font class on <html>
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.documentElement.dir = dir;
+    document.documentElement.classList.toggle('font-persian', language === 'fa');
+  }, [language, dir]);
+
   // Apply Direct URL deep-link (?project=...&building=...&floor=...&room=...&asset=...&layer=...&isolateType=... or ?mode=telemetry)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -110,16 +122,19 @@ const WorkspaceShell: React.FC = () => {
     }
   }, []);
 
-  // Real-Time Environmental & Equipment Telemetry Mock DB Polling Loop (1.5s)
+  // Adaptive Telemetry Polling Loop: 1.5s when Telemetry Dashboard or Heatmap is open,
+  // 5s low-overhead background cadence when idle, and completely paused while tab is hidden.
   useEffect(() => {
     const tel = useTelemetryStore.getState();
     tel.fetchLiveSnapshot(useTwinStore.getState().scene);
     if (!streamRunning) return;
+    const pollMs = telemetryDashboardOpen || telemetryHeatmapActive ? 1500 : 5000;
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       useTelemetryStore.getState().fetchLiveSnapshot(useTwinStore.getState().scene);
-    }, 1500);
+    }, pollMs);
     return () => window.clearInterval(timer);
-  }, [streamRunning]);
+  }, [streamRunning, telemetryDashboardOpen, telemetryHeatmapActive]);
 
   // Keep GMP Compliance, Production Lines & Work Order store synced with scene assets
   useEffect(() => {
@@ -496,6 +511,7 @@ const WorkspaceShell: React.FC = () => {
             <BottomTimelineBar />
           </div>
 
+          <FiveDCostPanel />
           <ExportSnapshotsModal />
           <XRViewerModal />
           <OnboardingChecklist />

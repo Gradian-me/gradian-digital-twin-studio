@@ -26,6 +26,7 @@ function createCanvasTexture(
   tex.repeat.set(repeat, repeat);
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
+  tex.userData.shared = true;
   textureCache.set(key, tex);
   return tex;
 }
@@ -53,6 +54,7 @@ export function getProceduralMaterial(
       loaded.wrapT = THREE.RepeatWrapping;
       loaded.repeat.set(matDef.uvScale || 2, matDef.uvScale || 2);
       loaded.anisotropy = maxAnisotropy;
+      loaded.userData.shared = true;
       textureCache.set(key, loaded);
       map = loaded;
     }

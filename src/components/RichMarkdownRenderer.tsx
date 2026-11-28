@@ -41,6 +41,7 @@ import {
   FileSpreadsheet,
   Sparkles,
 } from 'lucide-react';
+import { containsPersianOrArabic, detectTextDirection } from '../store/useI18nStore';
 
 export interface MarkdownEntityTarget {
   type: 'room' | 'asset' | 'floor' | 'building' | 'sop';
@@ -1174,7 +1175,17 @@ export const RichMarkdownRenderer: React.FC<RichMarkdownRendererProps> = ({
     return out;
   }, [markdown, isDark, compact, resolveCodeTarget, onJumpEntity]);
 
-  return <div className="space-y-0.5">{blocks}</div>;
+  const textDir = detectTextDirection(markdown, 'ltr');
+  const isPersian = containsPersianOrArabic(markdown);
+
+  return (
+    <div
+      dir={textDir}
+      className={`space-y-0.5 ${isPersian ? 'font-persian text-right leading-relaxed' : ''}`}
+    >
+      {blocks}
+    </div>
+  );
 };
 
 /**

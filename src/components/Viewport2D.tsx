@@ -43,6 +43,7 @@ import { computeFlowRoomSequence } from '../utils/flowAnalytics';
 import { computeSnappedPlacement, type PlacementSnapResult } from '../utils/placementSnap';
 import { OBJECT_LIBRARY } from '../data/objectLibrary';
 import { OPENING_PRESETS } from '../data/materialsLibrary';
+import { evaluateAssetCost5D } from '../utils/cost5d';
 import type { OpeningSubtype } from '../types/twin';
 import {
   detectEnclosedWallPolygons,
@@ -105,7 +106,15 @@ export const Viewport2D: React.FC = () => {
   const paintSurfaceWithMaterial = useTwinStore((s) => s.paintSurfaceWithMaterial);
   const addFlowRoute = useTwinStore((s) => s.addFlowRoute);
   const addCamera = useTwinStore((s) => s.addCamera);
-  const cursorCoords = useTwinStore((s) => s.cursorCoords);
+  const fiveDMode = useTwinStore((s) => s.fiveDMode);
+  const fiveDBudgetFilter = useTwinStore((s) => s.fiveDBudgetFilter);
+  const fiveDGlobalContingencyPct = useTwinStore((s) => s.fiveDGlobalContingencyPct);
+  const fiveDEnergyRatePerKwh = useTwinStore((s) => s.fiveDEnergyRatePerKwh);
+  const fiveDFacilityBudgetUsd = useTwinStore((s) => s.fiveDFacilityBudgetUsd);
+  const setFiveDPanelOpen = useTwinStore((s) => s.setFiveDPanelOpen);
+  const [measureCursor, setMeasureCursor] = useState<{ x: number; z: number }>({ x: 0, z: 0 });
+  const lastCursorSyncRef = useRef<{ t: number; x: number; z: number }>({ t: 0, x: NaN, z: NaN });
+  const panRafRef = useRef<number | null>(null);
   const setActiveTool = useTwinStore((s) => s.setActiveTool);
   const setAnimateFlows = useTwinStore((s) => s.setAnimateFlows);
   const setShowFlows = useTwinStore((s) => s.setShowFlows);
@@ -689,7 +698,19 @@ export const Viewport2D: React.FC = () => {
     }
 
     const pt = screenToWorld(e.clientX, e.clientY);
-    setCursorCoords({ x: pt.x, y: activeFloor?.elevation ?? 0, z: pt.z });
+    const wallNow = performance.now();
+    if (
+      wallNow - lastCursorSyncRef.current.t >= 140 &&
+      (Math.abs(pt.x - lastCursorSyncRef.current.x) >= 0.05 ||
+        Math.abs(pt.z - lastCursorSyncRef.current.z) >= 0.05 ||
+        Number.isNaN(lastCursorSyncRef.current.x))
+    ) {
+      lastCursorSyncRef.current = { t: wallNow, x: pt.x, z: pt.z };
+      setCursorCoords({ x: pt.x, y: activeFloor?.elevation ?? 0, z: pt.z });
+    }
+    if (activeTool === 'measure' && measurePoints.length > 0) {
+      setMeasureCursor({ x: pt.x, z: pt.z });
+    }
 
     if (!isReadOnly && activeTool === 'place-object') {
       const allObjs = [...OBJECT_LIBRARY, ...scene.customObjects];
@@ -739,7 +760,12 @@ export const Viewport2D: React.FC = () => {
           y: panOriginRef.current.py + dy,
         };
         panRef.current = nextPan;
-        setPan(nextPan);
+        if (panRafRef.current === null) {
+          panRafRef.current = window.requestAnimationFrame(() => {
+            panRafRef.current = null;
+            setPan(panRef.current);
+          });
+        }
       }
       return;
     }
@@ -2484,6 +2510,51 @@ export const Viewport2D: React.FC = () => {
                     {asset.assetId}
                   </text>
                 )}
+                {fiveDMode && (() => {
+                  const ev = evaluateAssetCost5D(asset, {
+                    globalContingencyPct: fiveDGlobalContingencyPct,
+                    energyRatePerKwh: fiveDEnergyRatePerKwh,
+                    facilityBudgetUsd: fiveDFacilityBudgetUsd,
+                  });
+                  if (fiveDBudgetFilter !== 'all' && ev.alertLevel !== fiveDBudgetFilter) return null;
+                  const ringR = Math.max(aw, ad) * 0.62 + 4;
+                  const badgeTxt = ev.alertLevel === 'warning' ? '#09090B' : '#FFFFFF';
+                  return (
+                    <g
+                      className="cursor-pointer"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        selectEntity({ type: 'asset', id: asset.id });
+                        setFiveDPanelOpen(true);
+                      }}
+                    >
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={ringR}
+                        fill={ev.alertColor}
+                        fillOpacity={0.14}
+                        stroke={ev.alertColor}
+                        strokeWidth={ev.alertLevel === 'over' ? 2.4 : 1.6}
+                        strokeDasharray={ev.alertLevel === 'over' ? '4 2' : undefined}
+                      />
+                      {zoom >= 13 && (
+                        <g transform={`translate(-26, ${ad / 2 + 4})`}>
+                          <rect x={0} y={0} width={52} height={13} rx={3} fill={ev.alertColor} />
+                          <text
+                            x={26}
+                            y={9.5}
+                            textAnchor="middle"
+                            fill={badgeTxt}
+                            className="font-mono text-[8px] font-bold"
+                          >
+                            {ev.shortBadge}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })()}
                 {showFmeaIndicators && (() => {
                   const astFmea = getTargetFmeaSummary(riskIncidents, 'asset', asset.id);
                   if (astFmea.level === 'clear' || !astFmea.worstIncident) return null;
@@ -2723,7 +2794,7 @@ export const Viewport2D: React.FC = () => {
             const lastPt = measurePoints[measurePoints.length - 1];
             const liveSegDist =
               activeTool === 'measure'
-                ? Math.hypot(cursorCoords.x - lastPt.x, cursorCoords.z - lastPt.z)
+                ? Math.hypot(measureCursor.x - lastPt.x, measureCursor.z - lastPt.z)
                 : 0;
             return (
               <g pointerEvents="none">
@@ -2763,16 +2834,16 @@ export const Viewport2D: React.FC = () => {
                     <line
                       x1={lastPt.x * zoom}
                       y1={lastPt.z * zoom}
-                      x2={cursorCoords.x * zoom}
-                      y2={cursorCoords.z * zoom}
+                      x2={measureCursor.x * zoom}
+                      y2={measureCursor.z * zoom}
                       stroke="#F59E0B"
                       strokeWidth={1.8}
                       strokeDasharray="5 4"
                       strokeOpacity={0.85}
                     />
                     <text
-                      x={((lastPt.x + cursorCoords.x) / 2) * zoom}
-                      y={((lastPt.z + cursorCoords.z) / 2) * zoom - 7}
+                      x={((lastPt.x + measureCursor.x) / 2) * zoom}
+                      y={((lastPt.z + measureCursor.z) / 2) * zoom - 7}
                       textAnchor="middle"
                       className="font-mono text-[10.5px] fill-amber-300 font-semibold"
                     >

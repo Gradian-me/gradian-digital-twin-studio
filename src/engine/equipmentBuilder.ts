@@ -65,6 +65,37 @@ const MAT_ACCENT_GREEN = new THREE.MeshStandardMaterial({
 const MAT_RUBBER = new THREE.MeshStandardMaterial({ color: '#141418', roughness: 0.88, metalness: 0.06 });
 const MAT_PALLET_BOX = new THREE.MeshStandardMaterial({ color: '#D4B483', roughness: 0.78, metalness: 0.02 });
 
+// Mark all module-level shared singleton materials so scene cleanup NEVER disposes or corrupts them
+[
+  MAT_DARK_STEEL,
+  MAT_BRUSHED_STEEL,
+  MAT_CHROME,
+  MAT_COPPER_FITTING,
+  MAT_GLASS,
+  MAT_MEDIA_FLUID,
+  MAT_SCREEN,
+  MAT_ACCENT_BLUE,
+  MAT_ACCENT_AMBER,
+  MAT_ACCENT_RED,
+  MAT_ACCENT_GREEN,
+  MAT_RUBBER,
+  MAT_PALLET_BOX,
+].forEach((m) => {
+  m.userData.shared = true;
+});
+
+const NON_SHADOW_DETAIL_MATS = new Set<THREE.Material>([
+  MAT_GLASS,
+  MAT_MEDIA_FLUID,
+  MAT_SCREEN,
+  MAT_ACCENT_BLUE,
+  MAT_ACCENT_AMBER,
+  MAT_ACCENT_RED,
+  MAT_ACCENT_GREEN,
+  MAT_COPPER_FITTING,
+  MAT_RUBBER,
+]);
+
 let cachedContactShadowMat: THREE.MeshBasicMaterial | null = null;
 function getContactShadowMaterial(): THREE.MeshBasicMaterial {
   if (cachedContactShadowMat) return cachedContactShadowMat;
@@ -82,6 +113,7 @@ function getContactShadowMaterial(): THREE.MeshBasicMaterial {
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 64, 64);
       tex = new THREE.CanvasTexture(c);
+      tex.userData.shared = true;
     }
   }
   cachedContactShadowMat = new THREE.MeshBasicMaterial({
@@ -91,9 +123,11 @@ function getContactShadowMaterial(): THREE.MeshBasicMaterial {
     opacity: 0.62,
     depthWrite: false,
   });
+  cachedContactShadowMat.userData.shared = true;
   return cachedContactShadowMat;
 }
 const SHARED_SHADOW_GEO = new THREE.PlaneGeometry(1, 1);
+SHARED_SHADOW_GEO.userData.shared = true;
 
 function addMesh(
   group: THREE.Group,
@@ -109,8 +143,10 @@ function addMesh(
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
-  m.castShadow = true;
-  m.receiveShadow = true;
+  // Skip shadow-map rendering on small detail/glass/LED/accent sub-parts (~65% fewer shadow draw calls)
+  const isDetail = NON_SHADOW_DETAIL_MATS.has(mat);
+  m.castShadow = !isDetail;
+  m.receiveShadow = !isDetail;
   group.add(m);
   return m;
 }

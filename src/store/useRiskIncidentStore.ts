@@ -537,10 +537,12 @@ export const useRiskIncidentStore = create<RiskIncidentState>((set, get) => ({
 
       if (existingIdx >= 0) {
         const ex = next[existingIdx];
-        if (ex.currentValueLabel !== valueLabel || (snap.status === 'alarm' && ex.kind !== 'alarm')) {
+        // Only trigger a state mutation + localStorage save on genuine status escalation
+        // (e.g., drift -> alarm), NOT on every 1.5s noisy decimal reading tick!
+        if (snap.status === 'alarm' && ex.kind !== 'alarm') {
           next[existingIdx] = {
             ...ex,
-            kind: snap.status === 'alarm' ? 'alarm' : ex.kind,
+            kind: 'alarm',
             currentValueLabel: valueLabel,
             updatedAt: nowIso,
           };

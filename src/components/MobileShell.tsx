@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Compass,
   FolderTree,
+  Glasses,
   Home,
   Info,
   Layers,
@@ -24,14 +25,17 @@ import {
 import { useTwinStore } from '../store/useTwinStore';
 import { useGmpStore } from '../store/useGmpStore';
 import { useRiskIncidentStore, getTargetFmeaSummary } from '../store/useRiskIncidentStore';
+import { useI18n } from '../store/useI18nStore';
 import { Viewport3D } from './Viewport3D';
 import { Viewport2D } from './Viewport2D';
 import { UserAvatarMenu } from './UserAvatarMenu';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { formatArea } from '../utils/spatial';
 
 type MobileTab = 'view' | 'tree' | 'assets' | 'qr' | 'alerts';
 
 export const MobileShell: React.FC = () => {
+  const { t } = useI18n();
   const scene = useTwinStore((s) => s.scene);
   const activeFloorId = useTwinStore((s) => s.activeFloorId);
   const activeBuildingId = useTwinStore((s) => s.activeBuildingId);
@@ -43,6 +47,8 @@ export const MobileShell: React.FC = () => {
   const lightingMode = useTwinStore((s) => s.lightingMode);
   const validationIssues = useTwinStore((s) => s.validationIssues);
   const selected = useTwinStore((s) => s.selected);
+  const vrSessionActive = useTwinStore((s) => s.vrSessionActive);
+  const vrMode = useTwinStore((s) => s.vrMode);
 
   const setScreen = useTwinStore((s) => s.setScreen);
   const setActiveFloor = useTwinStore((s) => s.setActiveFloor);
@@ -52,6 +58,7 @@ export const MobileShell: React.FC = () => {
   const setRenderStyle = useTwinStore((s) => s.setRenderStyle);
   const toggleLightingMode = useTwinStore((s) => s.toggleLightingMode);
   const toggleTheme = useTwinStore((s) => s.toggleTheme);
+  const requestXrToggle = useTwinStore((s) => s.requestXrToggle);
   const focusEntity = useTwinStore((s) => s.focusEntity);
   const openEntityInfo = useTwinStore((s) => s.openEntityInfo);
   const setShowQuickSearch = useTwinStore((s) => s.setShowQuickSearch);
@@ -286,18 +293,59 @@ export const MobileShell: React.FC = () => {
                 <Sparkles className="w-3.5 h-3.5" />
               </button>
               <button
+                type="button"
+                onClick={() => {
+                  if (viewMode === '2d') {
+                    setViewMode('3d-perspective');
+                    setTimeout(() => requestXrToggle('vr'), 80);
+                  } else {
+                    requestXrToggle('vr');
+                  }
+                }}
+                className={`p-1.5 rounded-xl border transition-colors ${
+                  vrSessionActive && (vrMode === 'webxr' || vrMode === 'stereo-preview')
+                    ? 'border-cyan-400 bg-cyan-500 text-zinc-950'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-cyan-500'
+                }`}
+                aria-label={t.toolbar.vrMode}
+                title={t.toolbar.vrMode}
+              >
+                <Glasses className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewMode === '2d') {
+                    setViewMode('3d-perspective');
+                    setTimeout(() => requestXrToggle('ar'), 80);
+                  } else {
+                    requestXrToggle('ar');
+                  }
+                }}
+                className={`px-1.5 py-1 rounded-xl border text-[10px] font-bold transition-colors ${
+                  vrSessionActive && (vrMode === 'webxr-ar' || vrMode === 'ar-passthrough')
+                    ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-emerald-500'
+                }`}
+                aria-label={t.toolbar.arMode}
+                title={t.toolbar.arMode}
+              >
+                {t.mobile.launchAr}
+              </button>
+              <button
                 onClick={() => setViewMode(viewMode === '2d' ? '3d-perspective' : '2d')}
                 className="px-2 py-1 rounded-xl text-[11px] font-semibold bg-violet-600 hover:bg-violet-500 text-white transition-colors"
               >
-                {viewMode === '2d' ? '3D' : '2D'}
+                {viewMode === '2d' ? t.mobile.switch3d : t.mobile.switch2d}
               </button>
             </>
           )}
+          <LanguageSwitcher variant="compact" className="[&_button]:h-7 [&_button]:px-1.5 [&_button]:rounded-xl" />
           <button
             onClick={toggleTheme}
             className="p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F]"
-            aria-label="Toggle Theme"
-            title="Toggle Light / Dark UI"
+            aria-label={t.toolbar.themeToggle}
+            title={t.toolbar.themeToggle}
           >
             {theme === 'dark' ? (
               <Sun className="w-3.5 h-3.5 text-amber-400" />
@@ -876,11 +924,11 @@ export const MobileShell: React.FC = () => {
       <nav className="h-14 bg-white dark:bg-[#111114] border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-5 shrink-0">
         {(
           [
-            { id: 'view', label: 'Explore', icon: Compass },
-            { id: 'tree', label: 'Site', icon: FolderTree },
-            { id: 'assets', label: 'Assets', icon: Box },
-            { id: 'qr', label: 'QR/AR', icon: QrCode },
-            { id: 'alerts', label: 'Alerts', icon: AlertTriangle },
+            { id: 'view', label: t.mobile.explore, icon: Compass },
+            { id: 'tree', label: t.mobile.site, icon: FolderTree },
+            { id: 'assets', label: t.mobile.assets, icon: Box },
+            { id: 'qr', label: t.mobile.qrAr, icon: QrCode },
+            { id: 'alerts', label: t.mobile.alerts, icon: AlertTriangle },
           ] as const
         ).map((item) => {
           const Icon = item.icon;

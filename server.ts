@@ -423,10 +423,26 @@ Rules:
   }
 });
 
+// Helper to build language-aware Gemini response instructions (extensible to any UI language)
+function resolveTargetLanguage(language?: unknown, languageName?: unknown, userMessage?: string) {
+  const code = typeof language === 'string' && language.trim() ? language.trim().toLowerCase() : 'en';
+  const hasPersianInMsg = typeof userMessage === 'string' && /[\u0600-\u06FF]/.test(userMessage);
+  const effectiveCode = hasPersianInMsg && code === 'en' ? 'fa' : code;
+  const effectiveName =
+    effectiveCode === 'fa'
+      ? 'Persian (Farsi / فارسی)'
+      : typeof languageName === 'string' && languageName.trim()
+        ? languageName.trim()
+        : effectiveCode === 'en'
+          ? 'English'
+          : effectiveCode;
+  return { code: effectiveCode, name: effectiveName, isFarsi: effectiveCode === 'fa' };
+}
+
 // Dedicated Conversational Maya AI Map Designer & Spatial Intelligence Chat Endpoint
 app.post('/api/maya-chat', async (req, res) => {
   try {
-    const { message, history = [], facilitySummary, telemetrySummary } = req.body ?? {};
+    const { message, history = [], facilitySummary, telemetrySummary, language, languageName } = req.body ?? {};
     if (!message || typeof message !== 'string' || message.trim().length === 0) {
       return res.status(400).json({ error: 'Message is required.' });
     }
@@ -435,6 +451,13 @@ app.post('/api/maya-chat', async (req, res) => {
         error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
       });
     }
+
+    const lang = resolveTargetLanguage(language, languageName, message);
+    const languageRule = lang.isFarsi
+      ? `7. LANGUAGE REQUIREMENT (CRITICAL): The user's language is Persian (Farsi / فارسی). Write your entire \`markdown\` response, \`highlightTitle\`, Markdown table headers/cells, chart titles/subtitles/labels, navigation target \`reason\`, proposedAction \`title\`/\`details\`, and \`followUpSuggestions\` in fluent, natural, professional Persian (فارسی روان و دقیق در حوزه دارویی و GMP). Keep exact technical codes (like \`A0-101\`, \`BIO-2000-01\`, \`SOP-OPS-152\`, \`ISO 5\`, \`GMP\`, \`HVAC\`, \`Pa\`, \`°C\`) in Latin inside backticks so interactive 3D jump links work cleanly.`
+      : lang.code !== 'en'
+        ? `7. LANGUAGE REQUIREMENT (CRITICAL): Respond in fluent, natural ${lang.name} across \`markdown\`, \`highlightTitle\`, table headers, chart titles/labels, \`reason\`, and \`followUpSuggestions\`. Keep exact technical entity codes inside backticks.`
+        : `7. LANGUAGE REQUIREMENT: Match the user's message language naturally (default English). If the user writes in another language (such as Persian/Farsi), respond fluently in that language while keeping entity codes in backticks.`;
 
     const systemInstruction = `You are Maya, the Principal AI Digital Twin Architect, GMP Quality Engineer & Biopharma Facility Designer inside Gradian Digital Twin Studio.
 You help users design, audit, optimize, and iteratively modify 2D/3D pharmaceutical GMP facility maps through natural conversation, while analyzing live telemetry, FMEA risks (S×O×D RPN), GMP compliance, HVAC cascades, and equipment/room health.
@@ -450,7 +473,8 @@ Formatting & Response Rules:
    - For \`create_work_order\`: pass \`entityIds\` (array with the target asset \`id\` or \`assetId\`), \`serviceType\` ('Calibration' | 'Qualification' | 'Preventive Maintenance' | 'Corrective Maintenance' | 'Sanitization / CIP-SIP'), \`priority\` ('low' | 'medium' | 'high' | 'critical'), and \`dueDate\` (YYYY-MM-DD).
    - Use real IDs from \`facilitySummary\` for existing rooms, materials, production lines, FMEA incidents, and equipment templates (e.g., eq-bioreactor-ss, eq-bioreactor-su, eq-hplc, eq-chrom-skid, eq-biosafety-cab, eq-autoclave, eq-lyophilizer, eq-vial-filler, eq-pallet-rack, eq-ahu).
    - Keep new room coordinates within the active floor bounds (typically X in [0..44], Z in [0..26]) and avoid overlapping existing rooms.
-6. Always include 2-3 helpful short \`followUpSuggestions\` prompts for the user's next GMP, FMEA, room, or asset action.`;
+6. Always include 2-3 helpful short \`followUpSuggestions\` prompts for the user's next GMP, FMEA, room, or asset action.
+${languageRule}`;
 
     const recentHistory = Array.isArray(history)
       ? history.slice(-6).map((h: any) => ({
@@ -583,6 +607,8 @@ app.post('/api/maya/life-chat', async (req, res) => {
       facilityContext,
       mayaContext,
       sopContext,
+      language,
+      languageName,
     } = req.body ?? {};
     if (!message || typeof message !== 'string' || message.trim().length === 0) {
       return res.status(400).json({ error: 'Message is required.' });
@@ -592,6 +618,13 @@ app.post('/api/maya/life-chat', async (req, res) => {
         error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
       });
     }
+
+    const lang = resolveTargetLanguage(language, languageName, message);
+    const languageRule = lang.isFarsi
+      ? `7. LANGUAGE REQUIREMENT (CRITICAL): Respond completely in fluent, natural, professional Persian (فارسی روان و تخصصی دارویی و GMP) for \`reply\`, \`statusNote\`, table headers, chart titles/labels, navigation target \`reason\`, and \`suggestedPrompts\`. Keep exact technical codes (e.g., \`A0-101\`, \`BR-2001\`, \`SOP-BIO-001\`, \`EU GMP Annex 1\`, \`CPP\`, \`Pa\`, \`°C\`) inside backticks so clickable 3D links work cleanly.`
+      : lang.code !== 'en'
+        ? `7. LANGUAGE REQUIREMENT (CRITICAL): Respond completely in fluent ${lang.name} for \`reply\`, \`statusNote\`, table headers, chart titles, and \`suggestedPrompts\`, keeping exact codes in backticks.`
+        : `7. LANGUAGE REQUIREMENT: Match the user's message language naturally (default English). If the user writes in Persian/Farsi or another language, respond fluently in that language while keeping technical codes in backticks.`;
 
     const systemInstruction = `You are MAYA, the animated 3D Digital Twin Specialist & GMP Operations Companion living inside Gradian Digital Twin Studio.
 You walk through real cleanrooms, open doors, toggle room lights, read equipment SOPs, monitor HVAC/fire safety/cameras/telemetry, and collaborate directly with engineers and QA personnel.
@@ -608,7 +641,8 @@ Rules:
    - Use \`chat\` or \`support\` for general helpful answers.
 4. Choose a matching \`mayaExpression\` from: neutral, happy, smile, thinking, curious, confident, proud, approval, calm, focus, surprised, worried, concerned.
 5. Provide \`statusNote\` (max 8 words describing what MAYA is currently doing, e.g., "Explaining Bioreactor CIP/SIP sterilization steps").
-6. Populate \`citedSopCodes\`, \`navigationTargets\` (matching real rooms/assets/SOPs from context), and 2-3 helpful \`suggestedPrompts\`.`;
+6. Populate \`citedSopCodes\`, \`navigationTargets\` (matching real rooms/assets/SOPs from context), and 2-3 helpful \`suggestedPrompts\`.
+${languageRule}`;
 
     const recentHistory = Array.isArray(history)
       ? history.slice(-8).map((h: any) => ({
@@ -1782,20 +1816,30 @@ app.post('/api/maya/generate-title', async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       return res.status(503).json({ error: 'Gemini API key is not configured on the server.' });
     }
-    const { userMessage, assistantPreview } = req.body ?? {};
+    const { userMessage, assistantPreview, firstUserMessage, firstAssistantReply, language, languageName } =
+      req.body ?? {};
+    const rawUser = userMessage ?? firstUserMessage;
+    const rawAssistant = assistantPreview ?? firstAssistantReply;
     const safeUser =
-      typeof userMessage === 'string' ? userMessage.trim().slice(0, 400) : '';
+      typeof rawUser === 'string' ? rawUser.trim().slice(0, 400) : '';
     const safeAssistant =
-      typeof assistantPreview === 'string' ? assistantPreview.trim().slice(0, 300) : '';
+      typeof rawAssistant === 'string' ? rawAssistant.trim().slice(0, 300) : '';
     if (!safeUser) {
       return res.status(400).json({ error: 'Missing userMessage.' });
     }
+
+    const lang = resolveTargetLanguage(language, languageName, `${safeUser} ${safeAssistant}`);
+    const titleLangNote = lang.isFarsi
+      ? ' Write the title in concise, natural Persian (فارسی), preserving exact Latin room/SOP codes if present.'
+      : lang.code !== 'en'
+        ? ` Write the title in ${lang.name}, preserving exact room/SOP codes if present.`
+        : '';
 
     const { text } = await callGeminiResilient({
       contents: `Create a crisp, specific 3-to-6 word conversation title for this facility digital-twin chat.\nUser: ${safeUser}\n${safeAssistant ? `Assistant: ${safeAssistant}` : ''}`,
       config: {
         systemInstruction:
-          'Return ONLY a plain-text 3 to 6 word title. No quotes, no punctuation at the end, no markdown, no prefixes like "Title:". Preserve exact room codes or equipment codes when mentioned.',
+          `Return ONLY a plain-text 3 to 6 word title. No quotes, no punctuation at the end, no markdown, no prefixes like "Title:". Preserve exact room codes or equipment codes when mentioned.${titleLangNote}`,
       },
     });
 
@@ -1809,6 +1853,96 @@ app.post('/api/maya/generate-title', async (req, res) => {
     });
   } catch (error: any) {
     console.error('MAYA title generation error:', error);
+    const friendly = formatFriendlyGeminiError(error);
+    return res.status(friendly.status).json({ error: friendly.message });
+  }
+});
+
+// MAYA Text-to-Speech Endpoint (gemini-3.8-flash-lite-tts)
+const ALLOWED_MAYA_VOICES = new Set(['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir']);
+
+app.post('/api/maya/tts', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured on the server. Check Settings > Secrets.',
+      });
+    }
+
+    const { text, voiceName, style, language } = req.body ?? {};
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Text is required for speech synthesis.' });
+    }
+
+    const safeText = text
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1800);
+
+    const safeVoice =
+      typeof voiceName === 'string' && ALLOWED_MAYA_VOICES.has(voiceName)
+        ? voiceName
+        : 'Kore';
+
+    const lang = resolveTargetLanguage(language, undefined, safeText);
+    const defaultStyle = lang.isFarsi
+      ? 'Clear, warm, natural Persian (Farsi) biopharmaceutical GMP specialist giving a concise spoken briefing'
+      : 'Clear, warm, articulate biopharmaceutical GMP specialist giving a concise spoken briefing';
+
+    const safeStyle =
+      typeof style === 'string' && style.trim()
+        ? style.trim().slice(0, 140)
+        : defaultStyle;
+
+    const ai = createGeminiClient();
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: safeText,
+                speechMetadata: {
+                  style: safeStyle,
+                },
+              } as any,
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: safeVoice },
+            },
+          },
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error('TTS generation timeout'), { status: 503 })), 28000)
+      ),
+    ]);
+
+    const audioPart = response.candidates?.[0]?.content?.parts?.find(
+      (p: any) => p?.inlineData?.data
+    );
+    const base64Audio = audioPart?.inlineData?.data;
+    const mimeType = audioPart?.inlineData?.mimeType || 'audio/wav';
+
+    if (!base64Audio) {
+      return res.status(502).json({ error: 'Speech model returned no audio data. Please retry.' });
+    }
+
+    return res.json({
+      audioBase64: base64Audio,
+      mimeType,
+      voiceName: safeVoice,
+      modelUsed: 'gemini-3.8-flash-lite-tts',
+    });
+  } catch (error: any) {
+    console.error('MAYA TTS error:', error);
     const friendly = formatFriendlyGeminiError(error);
     return res.status(friendly.status).json({ error: friendly.message });
   }

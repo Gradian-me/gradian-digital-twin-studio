@@ -15,6 +15,7 @@ import {
   ChevronRight,
   ChevronUp,
   Compass,
+  DollarSign,
   DoorOpen,
   Droplets,
   ExternalLink,
@@ -64,6 +65,7 @@ import { useTelemetryStore } from '../store/useTelemetryStore';
 import { useGmpStore } from '../store/useGmpStore';
 import { useAclStore, computeEffectivePermissions, getActiveAclUser } from '../store/useAclStore';
 import { useMayaStore } from '../store/useMayaStore';
+import { useI18n } from '../store/useI18nStore';
 import { getTargetFmeaSummary, useRiskIncidentStore } from '../store/useRiskIncidentStore';
 import {
   AHU_CATALOG,
@@ -125,6 +127,13 @@ import {
 } from '../utils/lighting';
 import { attachCanvasPinchGuard } from '../utils/preventPinchZoom';
 import { MayaController, loadMayaGltf } from '../lib/mayaController';
+import {
+  evaluateAssetCost5D,
+  evaluateFacilityCost5D,
+  formatUsdCompact,
+  type FiveDBudgetFilter,
+  type FiveDMetricMode,
+} from '../utils/cost5d';
 import type { Building, Floor, MaterialDef, Opening, Room, SpatialAsset, Wall } from '../types/twin';
 
 const _projVec = new THREE.Vector3();
@@ -799,6 +808,7 @@ function getWarmLightPoolTexture(): THREE.CanvasTexture | null {
   ctx.fillRect(0, 0, 128, 128);
   _warmLightPoolTex = new THREE.CanvasTexture(c);
   _warmLightPoolTex.colorSpace = THREE.SRGBColorSpace;
+  _warmLightPoolTex.userData.shared = true;
   return _warmLightPoolTex;
 }
 
@@ -816,18 +826,94 @@ const isSoftwareGl = (() => {
   }
 })();
 
+const isConstrainedGpu =
+  isSoftwareGl ||
+  (typeof window !== 'undefined' &&
+    ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      (typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 4) <= 4)));
+
+function disposeMaterialSafely(mat: THREE.Material) {
+  if (!mat || mat.userData?.shared) return;
+  const anyMat = mat as THREE.MeshStandardMaterial & { map?: THREE.Texture | null };
+  if (anyMat.map && !anyMat.map.userData?.shared) {
+    anyMat.map.dispose();
+  }
+  mat.dispose();
+}
+
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.geometry && !mesh.geometry.userData?.shared) {
+      mesh.geometry.dispose();
+    }
     if (mesh.material) {
       if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
+        mesh.material.forEach((m) => disposeMaterialSafely(m));
       } else {
-        mesh.material.dispose();
+        disposeMaterialSafely(mesh.material);
       }
     }
   });
+}
+
+function createFiveDCostBadgeTexture(
+  code: string,
+  primaryLine: string,
+  secondaryLine: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+
+  // Crisp rounded dark slate backing card
+  const r = 12;
+  ctx.fillStyle = 'rgba(13, 14, 20, 0.94)';
+  ctx.beginPath();
+  ctx.moveTo(r, 4);
+  ctx.lineTo(252 - r, 4);
+  ctx.quadraticCurveTo(252, 4, 252, 4 + r);
+  ctx.lineTo(252, 92 - r);
+  ctx.quadraticCurveTo(252, 92, 252 - r, 92);
+  ctx.lineTo(r, 92);
+  ctx.quadraticCurveTo(4, 92, 4, 92 - r);
+  ctx.lineTo(4, 4 + r);
+  ctx.quadraticCurveTo(4, 4, r, 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Status-colored border
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Left color-coded alert strip
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(6, 12, 7, 72);
+
+  // Asset code header
+  ctx.fillStyle = '#A1A1AA';
+  ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(code.slice(0, 14), 24, 30);
+
+  // Primary budget status / variance line
+  ctx.fillStyle = accentHex;
+  ctx.font = '700 24px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(primaryLine.slice(0, 16), 24, 58);
+
+  // Secondary metric line
+  ctx.fillStyle = '#F4F4F5';
+  ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(secondaryLine.slice(0, 20), 24, 82);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function applyBlueprintWireframeToGroup(
@@ -1089,11 +1175,44 @@ export const Viewport3D: React.FC = () => {
   const showHvacOverlay = useTwinStore((s) => s.showHvacOverlay);
   const hvacAhuFilter = useTwinStore((s) => s.hvacAhuFilter);
   const showFmeaIndicators = useTwinStore((s) => s.showFmeaIndicators);
+  const fiveDMode = useTwinStore((s) => s.fiveDMode);
+  const fiveDMetric = useTwinStore((s) => s.fiveDMetric);
+  const fiveDPanelOpen = useTwinStore((s) => s.fiveDPanelOpen);
+  const fiveDBudgetFilter = useTwinStore((s) => s.fiveDBudgetFilter);
+  const fiveDFacilityBudgetUsd = useTwinStore((s) => s.fiveDFacilityBudgetUsd);
+  const fiveDEnergyRatePerKwh = useTwinStore((s) => s.fiveDEnergyRatePerKwh);
+  const fiveDGlobalContingencyPct = useTwinStore((s) => s.fiveDGlobalContingencyPct);
+  const setFiveDMode = useTwinStore((s) => s.setFiveDMode);
+  const setFiveDMetric = useTwinStore((s) => s.setFiveDMetric);
+  const setFiveDPanelOpen = useTwinStore((s) => s.setFiveDPanelOpen);
+  const setFiveDBudgetFilter = useTwinStore((s) => s.setFiveDBudgetFilter);
   const timelineDate = useTwinStore((s) => s.timelineDate);
   const canvasBackdrop = useTwinStore((s) => s.canvasBackdrop);
   const cameraCommand = useTwinStore((s) => s.cameraCommand);
   const pendingAIActions = useTwinStore((s) => s.pendingAIActions);
   const measurePoints = useTwinStore((s) => s.measurePoints);
+
+  const fiveDSummary = useMemo(() => {
+    if (!fiveDMode) return null;
+    return evaluateFacilityCost5D(
+      sceneData,
+      showAllFloors || drillLevel === 'campus' || drillLevel === 'building' ? 'all' : activeFloorId,
+      {
+        globalContingencyPct: fiveDGlobalContingencyPct,
+        energyRatePerKwh: fiveDEnergyRatePerKwh,
+        facilityBudgetUsd: fiveDFacilityBudgetUsd,
+      }
+    );
+  }, [
+    fiveDMode,
+    sceneData,
+    showAllFloors,
+    drillLevel,
+    activeFloorId,
+    fiveDGlobalContingencyPct,
+    fiveDEnergyRatePerKwh,
+    fiveDFacilityBudgetUsd,
+  ]);
 
   const drillInto = useTwinStore((s) => s.drillInto);
   const setActiveFloor = useTwinStore((s) => s.setActiveFloor);
@@ -1129,10 +1248,20 @@ export const Viewport3D: React.FC = () => {
   const setRightPanelOpen = useTwinStore((s) => s.setRightPanelOpen);
   const walkInsideRoom = useTwinStore((s) => s.walkInsideRoom);
 
+  const { t } = useI18n();
+  const xrRequestedKind = useTwinStore((s) => s.xrRequestedKind);
+  const requestXrToggle = useTwinStore((s) => s.requestXrToggle);
   const [vrStereoSplit, setVrStereoSplit] = useState(false);
   const vrStereoSplitRef = useRef(false);
   vrStereoSplitRef.current = vrStereoSplit;
+  const [arScaleMode, setArScaleMode] = useState<'1:1' | 'tabletop'>('1:1');
+  const arScaleModeRef = useRef<'1:1' | 'tabletop'>('1:1');
+  arScaleModeRef.current = arScaleMode;
+  const [arCameraActive, setArCameraActive] = useState(false);
+  const arVideoRef = useRef<HTMLVideoElement | null>(null);
+  const arStreamRef = useRef<MediaStream | null>(null);
   const xrSessionRef = useRef<any>(null);
+  const xrActiveKindRef = useRef<'vr' | 'ar' | null>(null);
   const vrAutoWalkRef = useRef(false);
   const openLiveCamera = useTwinStore((s) => s.openLiveCamera);
   const openRackDesigner = useTwinStore((s) => s.openRackDesigner);
@@ -1877,6 +2006,7 @@ export const Viewport3D: React.FC = () => {
     navMesh: FloorNavMesh | null;
     flowsGroup: THREE.Group;
     hvacGroup: THREE.Group;
+    fiveDGroup: THREE.Group;
     traceGroup: THREE.Group;
     placeGhostGroup: THREE.Group;
     pathFinderGroup: THREE.Group;
@@ -1963,20 +2093,31 @@ export const Viewport3D: React.FC = () => {
     const height = container.clientHeight || 560;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: !isConstrainedGpu,
+      alpha: true,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
+      // __gradianCapture3D renders explicitly right before toDataURL(), so preserveDrawingBuffer
+      // is unnecessary and disabling it eliminates per-frame backbuffer GPU copies & mobile OOMs.
+      preserveDrawingBuffer: false,
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(
+      isSoftwareGl
+        ? 1
+        : isConstrainedGpu
+          ? Math.min(window.devicePixelRatio || 1, 1.25)
+          : Math.min(window.devicePixelRatio || 1, 1.75)
+    );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     // Calibrated exposure so cleanroom white/epoxy surfaces have crisp contrast instead of washing out
     renderer.toneMappingExposure = 0.88;
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isConstrainedGpu ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.localClippingEnabled = true;
     renderer.xr.enabled = true;
+    renderer.domElement.style.touchAction = 'none';
+    renderer.domElement.style.background = 'transparent';
 
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -1999,7 +2140,8 @@ export const Viewport3D: React.FC = () => {
     const keyLight = new THREE.DirectionalLight('#FFF6E8', 0.92);
     keyLight.position.set(36, 48, 30);
     keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = isConstrainedGpu ? 1024 : 2048;
+    keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.left = -65;
     keyLight.shadow.camera.right = 65;
     keyLight.shadow.camera.top = 65;
@@ -2036,6 +2178,17 @@ export const Viewport3D: React.FC = () => {
     orbit.target.set(18, 1.2, 11);
     orbit.enableDamping = !isSoftwareGl;
     orbit.dampingFactor = 0.08;
+    orbit.enableRotate = true;
+    orbit.enablePan = true;
+    orbit.enableZoom = true;
+    orbit.screenSpacePanning = true;
+    orbit.rotateSpeed = 0.85;
+    orbit.panSpeed = 0.95;
+    orbit.zoomSpeed = 1.05;
+    orbit.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     orbit.maxPolarAngle = Math.PI / 2 - 0.02;
     orbit.minDistance = 0.6;
     orbit.maxDistance = 190;
@@ -2054,8 +2207,22 @@ export const Viewport3D: React.FC = () => {
     const hvacGroup = new THREE.Group();
     threeScene.add(hvacGroup);
 
+    const fiveDGroup = new THREE.Group();
+    threeScene.add(fiveDGroup);
+
     const traceGroup = new THREE.Group();
     threeScene.add(traceGroup);
+
+    // Cached per-floor lookups & reusable scratch Map to eliminate 60Hz GC allocations in render loop
+    const reusableSwitchMap = new Map<string, boolean>();
+    let cachedOpeningsRef: Opening[] | null = null;
+    let cachedOpeningsById = new Map<string, Opening>();
+    let cachedWalkFloorId = '';
+    let cachedWallsRef: Wall[] | null = null;
+    let cachedAssetsRef: SpatialAsset[] | null = null;
+    let cachedFlWalls: Wall[] = [];
+    let cachedFlOpenings: Opening[] = [];
+    let cachedFlAssets: SpatialAsset[] = [];
 
     const placeGhostGroup = new THREE.Group();
     placeGhostGroup.visible = false;
@@ -2179,13 +2346,15 @@ export const Viewport3D: React.FC = () => {
             }
           }
 
-          // Animate realistic doors by type + sync dynamic room lighting every frame
+          // Animate realistic doors by type + sync dynamic room lighting every frame (zero per-frame Map allocs)
           const mayaSnapshot = useMayaStore.getState();
-          const sceneOpeningsById = new Map(
-            storeRef.current.scene.openings.map((op) => [op.id, op] as const)
-          );
+          const allOpeningsRef = storeRef.current.scene.openings;
+          if (cachedOpeningsRef !== allOpeningsRef) {
+            cachedOpeningsRef = allOpeningsRef;
+            cachedOpeningsById = new Map(allOpeningsRef.map((op) => [op.id, op] as const));
+          }
           eng.animatedDoors.forEach((rig) => {
-            const opRecord = sceneOpeningsById.get(rig.openingId);
+            const opRecord = cachedOpeningsById.get(rig.openingId);
             const isDoorOpen = mayaSnapshot.openDoors[rig.openingId] ?? opRecord?.status === 'open';
             const targetOpen = isDoorOpen ? 1 : 0;
             if (Math.abs(rig.progress - targetOpen) > 0.002) {
@@ -2216,10 +2385,10 @@ export const Viewport3D: React.FC = () => {
           });
 
           eng.roomLightRigs.forEach((lr) => {
-            const switchMap = new Map<string, boolean>();
+            reusableSwitchMap.clear();
             for (const sw of lr.switches) {
               const on = mayaSnapshot.isSwitchOn(sw.id, lr.roomId, sw.defaultOn);
-              switchMap.set(sw.id, on);
+              reusableSwitchMap.set(sw.id, on);
               sw.ledMat.color.set(on ? '#34D399' : '#F59E0B');
               sw.rocker.rotation.x = on ? -0.22 : 0.22;
             }
@@ -2227,8 +2396,8 @@ export const Viewport3D: React.FC = () => {
             let primaryTotal = 0;
             let primaryOn = 0;
             for (const fx of lr.fixtures) {
-              const swOn = switchMap.has(fx.switchId)
-                ? Boolean(switchMap.get(fx.switchId))
+              const swOn = reusableSwitchMap.has(fx.switchId)
+                ? Boolean(reusableSwitchMap.get(fx.switchId))
                 : mayaSnapshot.isSwitchOn(fx.switchId, lr.roomId, fx.defaultOn);
               if (!fx.isEmergency) {
                 primaryTotal++;
@@ -2310,11 +2479,22 @@ export const Viewport3D: React.FC = () => {
             const inputLen = Math.hypot(fwdAmt, rightAmt);
 
             const flId = storeRef.current.activeFloorId;
-            const flWalls = storeRef.current.scene.walls.filter((w) => w.floorId === flId);
-            const flOpenings = storeRef.current.scene.openings.filter((o) => o.floorId === flId);
-            const flAssets = storeRef.current.scene.assets.filter(
-              (a) => a.floorId === flId && !a.hidden
-            );
+            if (
+              cachedWalkFloorId !== flId ||
+              cachedWallsRef !== storeRef.current.scene.walls ||
+              cachedAssetsRef !== storeRef.current.scene.assets ||
+              cachedOpeningsRef !== storeRef.current.scene.openings
+            ) {
+              cachedWalkFloorId = flId;
+              cachedWallsRef = storeRef.current.scene.walls;
+              cachedAssetsRef = storeRef.current.scene.assets;
+              cachedFlWalls = cachedWallsRef.filter((w) => w.floorId === flId);
+              cachedFlOpenings = storeRef.current.scene.openings.filter((o) => o.floorId === flId);
+              cachedFlAssets = cachedAssetsRef.filter((a) => a.floorId === flId && !a.hidden);
+            }
+            const flWalls = cachedFlWalls;
+            const flOpenings = cachedFlOpenings;
+            const flAssets = cachedFlAssets;
             const floorW = activeFl?.width ?? 0;
             const floorD = activeFl?.depth ?? 0;
             const openDoorsMap = mayaSnapshot.openDoors;
@@ -2989,7 +3169,19 @@ export const Viewport3D: React.FC = () => {
                 }
               }
 
-              if (!isSoftwareGl) needsAnother = true;
+              // Avoid spinning GPU at 100% 60fps when MAYA is completely stationary in Walk Mode
+              if (
+                !isSoftwareGl &&
+                (movedThisFrame ||
+                  manualWalkActive ||
+                  eng.fpMoveBlend > 0.015 ||
+                  Math.abs(eng.fpVelY) > 0.001 ||
+                  eng.fpJumpY > 0.001 ||
+                  eng.autoNavCheckpoints.length > 0 ||
+                  eng.teleportQueue.length > 0)
+              ) {
+                needsAnother = true;
+              }
             }
 
             // Place Camera for 1st Person vs Smoothly Damped GTA-Style 3rd Person Follow-Behind
@@ -3109,7 +3301,7 @@ export const Viewport3D: React.FC = () => {
                 const d = Math.hypot(rig.worldX - eng.fpPosX, rig.worldZ - eng.fpPosZ);
                 if (d < bestDist) {
                   bestDist = d;
-                  const opRecord = sceneOpeningsById.get(rig.openingId);
+                  const opRecord = cachedOpeningsById.get(rig.openingId);
                   const isOpen = Boolean(openDoorsMap[rig.openingId] ?? opRecord?.status === 'open');
                   bestItem = {
                     kind: 'door',
@@ -3473,7 +3665,30 @@ export const Viewport3D: React.FC = () => {
       return null;
     };
 
+    // Multi-touch gesture tracking for consistent mobile/tablet 3D orbit, pinch-zoom, pan, double-tap & Walk-mode look/zoom
+    const activeTouchPointers = new Map<number, { x: number; y: number }>();
+    let multiTouchGestureActive = false;
+    let walkPinchStartDist = 0;
+    let walkPinchStartFov = 58;
+    let lastTouchTap: { time: number; x: number; y: number } | null = null;
+
     const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activeTouchPointers.size >= 2) {
+          multiTouchGestureActive = true;
+          const pts = Array.from(activeTouchPointers.values());
+          walkPinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const engPinch = engineRef.current;
+          if (engPinch) {
+            engPinch.fpLookDragging = false;
+            walkPinchStartFov = engPinch.perspCamera.fov;
+          }
+          return;
+        }
+        multiTouchGestureActive = false;
+      }
+
       pointerDownPos = { x: e.clientX, y: e.clientY };
       const eng = engineRef.current;
       const st = storeRef.current;
@@ -3500,20 +3715,38 @@ export const Viewport3D: React.FC = () => {
       const eng = engineRef.current;
       if (!eng) return;
 
-      // GTA-Style 3rd-Person Free Orbit (idle) vs 1st-Person Head-Look
+      if (e.pointerType === 'touch' && activeTouchPointers.has(e.pointerId)) {
+        activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activeTouchPointers.size >= 2) {
+          multiTouchGestureActive = true;
+          // In Walk Mode, 2-finger pinch adjusts camera FOV zoom smoothly; in Orbit Mode OrbitControls handles DOLLY_PAN natively
+          if (storeRef.current.firstPersonMode && walkPinchStartDist > 12) {
+            const pts = Array.from(activeTouchPointers.values());
+            const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            const ratio = walkPinchStartDist / Math.max(12, curDist);
+            eng.perspCamera.fov = Math.max(36, Math.min(76, walkPinchStartFov * ratio));
+            eng.perspCamera.updateProjectionMatrix();
+          }
+          requestRender();
+          return;
+        }
+      }
+
+      // GTA-Style 3rd-Person Free Orbit (idle) vs 1st-Person Head-Look (mouse + 1-finger touch)
       if (storeRef.current.firstPersonMode && eng.fpLookDragging) {
         const dx = e.clientX - eng.fpLookLastX;
         const dy = e.clientY - eng.fpLookLastY;
         eng.fpLookLastX = e.clientX;
         eng.fpLookLastY = e.clientY;
+        const touchBoost = e.pointerType === 'touch' ? 1.25 : 1.0;
         if (walkCameraModeRef.current === 'third-person') {
           // Orbit camera freely 360° around MAYA so you can view MAYA's face when idle!
-          eng.fpCamYaw -= dx * 0.0052;
-          eng.fpPitch = Math.max(-0.46, Math.min(0.62, eng.fpPitch - dy * 0.004));
+          eng.fpCamYaw -= dx * 0.0052 * touchBoost;
+          eng.fpPitch = Math.max(-0.46, Math.min(0.62, eng.fpPitch - dy * 0.004 * touchBoost));
         } else {
-          eng.fpYaw -= dx * 0.0042;
+          eng.fpYaw -= dx * 0.0042 * touchBoost;
           eng.fpCamYaw = eng.fpYaw;
-          eng.fpPitch = Math.max(-1.22, Math.min(1.22, eng.fpPitch - dy * 0.0038));
+          eng.fpPitch = Math.max(-1.22, Math.min(1.22, eng.fpPitch - dy * 0.0038 * touchBoost));
           eng.perspCamera.rotation.order = 'YXZ';
           eng.perspCamera.rotation.set(eng.fpPitch, eng.fpYaw, 0);
         }
@@ -3522,21 +3755,27 @@ export const Viewport3D: React.FC = () => {
       }
 
       const now = performance.now();
-      if (now - lastMoveRaycast < 50) return;
+      if (now - lastMoveRaycast < 120) return;
       lastMoveRaycast = now;
+      const st = storeRef.current;
+      // Skip ground-plane cursor coordinate store broadcasts while in Walk Mode
+      if (st.firstPersonMode) return;
       getPointerNDC(e);
       raycaster.setFromCamera(pointer, eng.activeCamera);
-      const st = storeRef.current;
       const activeFl = st.scene.floors.find((f) => f.id === st.activeFloorId);
       const flElev = activeFl?.elevation ?? 0;
       groundPlane.constant = -flElev;
 
       if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-        st.setCursorCoords({
-          x: Number(hitPoint.x.toFixed(2)),
-          y: Number(flElev.toFixed(2)),
-          z: Number(hitPoint.z.toFixed(2)),
-        });
+        const nx = Number(hitPoint.x.toFixed(2));
+        const ny = Number(flElev.toFixed(2));
+        const nz = Number(hitPoint.z.toFixed(2));
+        if (
+          Math.abs(nx - st.cursorCoords.x) >= 0.05 ||
+          Math.abs(nz - st.cursorCoords.z) >= 0.05
+        ) {
+          st.setCursorCoords({ x: nx, y: ny, z: nz });
+        }
 
         // Live 3D Snap-to-Grid & Snap-to-Wall ghost preview for place-object tool
         if (st.activeTool === 'place-object' && st.workspaceMode !== 'view') {
@@ -3852,13 +4091,49 @@ export const Viewport3D: React.FC = () => {
       }
     };
 
+    const onPointerCancel = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.delete(e.pointerId);
+        if (activeTouchPointers.size === 0) multiTouchGestureActive = false;
+      }
+      const eng = engineRef.current;
+      if (eng) eng.fpLookDragging = false;
+    };
+
     const onPointerUp = (e: PointerEvent) => {
       const eng = engineRef.current;
       if (eng) eng.fpLookDragging = false;
-      if (e.button !== 0) return;
+
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.delete(e.pointerId);
+        if (multiTouchGestureActive) {
+          if (activeTouchPointers.size === 0) {
+            multiTouchGestureActive = false;
+          }
+          return;
+        }
+      }
+
+      if (e.pointerType !== 'touch' && e.button !== 0) return;
       const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (moved > 5) return;
+      const tapTolerance = e.pointerType === 'touch' ? 10 : 5;
+      if (moved > tapTolerance) return;
       if (!eng || transform.dragging) return;
+
+      // Mobile double-tap spatial drill-down / focus (matches desktop dblclick)
+      if (e.pointerType === 'touch' && !storeRef.current.firstPersonMode && storeRef.current.activeTool === 'select') {
+        const nowTap = performance.now();
+        if (
+          lastTouchTap &&
+          nowTap - lastTouchTap.time < 320 &&
+          Math.hypot(e.clientX - lastTouchTap.x, e.clientY - lastTouchTap.y) < 30
+        ) {
+          lastTouchTap = null;
+          onDoubleClick(e as unknown as MouseEvent);
+          return;
+        }
+        lastTouchTap = { time: nowTap, x: e.clientX, y: e.clientY };
+      }
 
       const st = storeRef.current;
       getPointerNDC(e);
@@ -4413,6 +4688,7 @@ export const Viewport3D: React.FC = () => {
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointercancel', onPointerCancel);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
     renderer.domElement.addEventListener('dragover', onDragOver);
     renderer.domElement.addEventListener('drop', onDrop);
@@ -4456,6 +4732,7 @@ export const Viewport3D: React.FC = () => {
       navMesh: null,
       flowsGroup,
       hvacGroup,
+      fiveDGroup,
       traceGroup,
       placeGhostGroup,
       pathFinderGroup,
@@ -4528,6 +4805,7 @@ export const Viewport3D: React.FC = () => {
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
+        renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
         renderer.domElement.removeEventListener('dblclick', onDoubleClick);
         renderer.domElement.removeEventListener('dragover', onDragOver);
         renderer.domElement.removeEventListener('drop', onDrop);
@@ -4545,6 +4823,7 @@ export const Viewport3D: React.FC = () => {
         disposeObject3D(contentGroup);
         disposeObject3D(flowsGroup);
         disposeObject3D(hvacGroup);
+        disposeObject3D(fiveDGroup);
         disposeObject3D(traceGroup);
         disposeObject3D(placeGhostGroup);
         disposeObject3D(pathFinderGroup);
@@ -4587,8 +4866,17 @@ export const Viewport3D: React.FC = () => {
           : isDarkCanvas
             ? '#0B0B10'
             : '#E6E8EE';
-    eng.scene.background = new THREE.Color(bg);
-    eng.scene.fog = new THREE.Fog(bg, isNight ? 55 : 85, isNight ? 185 : 240);
+    const curVrMode = storeRef.current.vrMode;
+    const isArTransparent = curVrMode === 'webxr-ar' || curVrMode === 'ar-passthrough';
+    if (isArTransparent) {
+      eng.scene.background = null;
+      eng.scene.fog = null;
+      eng.renderer.setClearColor(0x000000, 0);
+    } else {
+      eng.renderer.setClearColor(new THREE.Color(bg), 1);
+      eng.scene.background = new THREE.Color(bg);
+      eng.scene.fog = new THREE.Fog(bg, isNight ? 55 : 85, isNight ? 185 : 240);
+    }
 
     if (isNight) {
       eng.renderer.toneMappingExposure = 0.94;
@@ -4774,12 +5062,12 @@ export const Viewport3D: React.FC = () => {
     eng.navMesh = nm;
     setFpState((prev) => ({ ...prev, walkablePct: nm.walkablePercent }));
 
-    // Sync active floor rooms & equipment into 3D Spatial Audio Engine
-    const flRooms = sceneData.rooms.filter((r) => r.floorId === activeFl.id);
-    if (!spatialAudioRef.current) {
-      spatialAudioRef.current = new FacilitySpatialAudioEngine();
+    // Sync active floor rooms & equipment into 3D Spatial Audio Engine ONLY if already initialized
+    // (lazy creation avoids allocating AudioContext/oscillators while spatial audio is muted)
+    if (spatialAudioRef.current) {
+      const flRooms = sceneData.rooms.filter((r) => r.floorId === activeFl.id);
+      spatialAudioRef.current.syncFloorSources(flRooms, flAssets, activeFl.elevation);
     }
-    spatialAudioRef.current.syncFloorSources(flRooms, flAssets, activeFl.elevation);
 
     if (showNavMesh) {
       const vis = buildNavMeshVisualGroup(nm, activeFl.elevation + 0.06);
@@ -5002,13 +5290,45 @@ export const Viewport3D: React.FC = () => {
     eng.requestRender();
   }, [cameraCommand]);
 
-  // WebXR VR Immersion Session Lifecycle (triggered by TopToolbar VR Immersion button)
+  // WebXR VR & AR Immersion Session Lifecycle (extends First-Person collision-safe movement & door interaction)
   useEffect(() => {
     if (vrToggleNonce === 0) return;
     const eng = engineRef.current;
     if (!eng) return;
 
-    const exitVr = async () => {
+    const requestedKind: 'vr' | 'ar' = storeRef.current.xrRequestedKind ?? 'vr';
+
+    const stopArCamera = () => {
+      if (arStreamRef.current) {
+        arStreamRef.current.getTracks().forEach((tr) => tr.stop());
+        arStreamRef.current = null;
+      }
+      if (arVideoRef.current) {
+        arVideoRef.current.srcObject = null;
+      }
+      setArCameraActive(false);
+    };
+
+    const restoreOpaqueScene = () => {
+      const st = storeRef.current;
+      const isNight = st.lightingMode === 'night';
+      const isDarkCanvas = st.canvasBackdrop === 'dark';
+      const bg =
+        st.renderStyle === 'wireframe'
+          ? '#07090F'
+          : isNight
+            ? '#050508'
+            : isDarkCanvas
+              ? '#0B0B10'
+              : '#E6E8EE';
+      eng.renderer.setClearColor(new THREE.Color(bg), 1);
+      eng.scene.background = new THREE.Color(bg);
+      eng.scene.fog = new THREE.Fog(bg, isNight ? 55 : 85, isNight ? 185 : 240);
+      eng.contentGroup.scale.setScalar(1);
+      eng.contentGroup.position.set(0, 0, 0);
+    };
+
+    const exitXr = async (restoreWalk: boolean) => {
       if (xrSessionRef.current) {
         try {
           await xrSessionRef.current.end();
@@ -5017,6 +5337,7 @@ export const Viewport3D: React.FC = () => {
         }
         xrSessionRef.current = null;
       }
+      stopArCamera();
       eng.renderer.setAnimationLoop(null);
       if (eng.perspCamera.parent === eng.vrRig) {
         const worldPos = new THREE.Vector3();
@@ -5025,27 +5346,40 @@ export const Viewport3D: React.FC = () => {
         eng.scene.add(eng.perspCamera);
         eng.perspCamera.position.copy(worldPos);
       }
+      restoreOpaqueScene();
       setVrStereoSplit(false);
+      setArScaleMode('1:1');
+      xrActiveKindRef.current = null;
       setVrSessionState(false, 'off');
-      if (vrAutoWalkRef.current) {
+      if (restoreWalk && vrAutoWalkRef.current) {
         vrAutoWalkRef.current = false;
         setFirstPersonMode(false);
       }
+      eng.orbit.enabled = !storeRef.current.firstPersonMode;
       eng.requestRender();
     };
 
-    if (storeRef.current.vrSessionActive) {
-      void exitVr();
-      showToast('Exited VR Immersion session', 'info');
+    // If already in the requested XR kind, toggle OFF; if switching VR <-> AR, cleanly transition!
+    if (storeRef.current.vrSessionActive && xrActiveKindRef.current === requestedKind) {
+      void exitXr(true);
+      showToast(
+        requestedKind === 'ar' ? 'Exited AR Immersion session' : 'Exited VR Immersion session',
+        'info'
+      );
       return;
     }
 
-    const launchVr = async () => {
+    const launchXr = async () => {
+      if (storeRef.current.vrSessionActive) {
+        await exitXr(false);
+      }
+
       const xrNav = (navigator as any).xr;
+      const sessionType = requestedKind === 'ar' ? 'immersive-ar' : 'immersive-vr';
       let webXrSupported = false;
       if (xrNav && typeof xrNav.isSessionSupported === 'function') {
         try {
-          webXrSupported = await xrNav.isSessionSupported('immersive-vr');
+          webXrSupported = await xrNav.isSessionSupported(sessionType);
         } catch {
           webXrSupported = false;
         }
@@ -5053,73 +5387,135 @@ export const Viewport3D: React.FC = () => {
 
       if (webXrSupported && xrNav) {
         try {
-          const session = await xrNav.requestSession('immersive-vr', {
-            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
-          });
+          const sessionInit: any =
+            requestedKind === 'ar'
+              ? {
+                  optionalFeatures: ['local-floor', 'hit-test', 'hand-tracking', 'dom-overlay'],
+                  ...(mountRef.current?.parentElement
+                    ? { domOverlay: { root: mountRef.current.parentElement } }
+                    : {}),
+                }
+              : {
+                  optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+                };
+          const session = await xrNav.requestSession(sessionType, sessionInit);
           xrSessionRef.current = session;
+          xrActiveKindRef.current = requestedKind;
+
           const activeFl = storeRef.current.scene.floors.find(
             (f) => f.id === storeRef.current.activeFloorId
           );
           const cx = (activeFl?.width ?? 28) / 2;
           const cz = (activeFl?.depth ?? 18) / 2;
-          const spawn = eng.navMesh
-            ? eng.navMesh.findNearestWalkable(cx - 3, cz + 1.5)
-            : { x: cx - 3, z: cz + 1.5 };
+          const spawn = storeRef.current.firstPersonMode
+            ? { x: eng.fpPosX, z: eng.fpPosZ }
+            : eng.navMesh
+              ? eng.navMesh.findNearestWalkable(cx - 3, cz + 1.5)
+              : { x: cx - 3, z: cz + 1.5 };
+
+          if (requestedKind === 'ar') {
+            eng.scene.background = null;
+            eng.scene.fog = null;
+            eng.renderer.setClearColor(0x000000, 0);
+          }
 
           eng.orbit.enabled = false;
           eng.vrRig.position.set(spawn.x, activeFl?.elevation ?? 0, spawn.z);
+          eng.vrRig.rotation.set(0, 0, 0);
           eng.perspCamera.position.set(0, 1.65, 0);
           eng.perspCamera.rotation.set(0, 0, 0);
           eng.vrRig.add(eng.perspCamera);
 
+          // Controller trigger / select interacts with nearby doors & lights just like FP Enter/E
+          const onXrSelect = () => {
+            if (nearbyInteractableRef.current) {
+              executeInteractableRef.current(nearbyInteractableRef.current);
+            }
+          };
+          session.addEventListener('selectstart', onXrSelect);
+
           await eng.renderer.xr.setSession(session);
-          setVrSessionState(true, 'webxr');
-          showToast('WebXR VR Immersion active — use controller thumbsticks to walk the digital twin', 'success');
+          setVrSessionState(true, requestedKind === 'ar' ? 'webxr-ar' : 'webxr');
+          showToast(
+            requestedKind === 'ar'
+              ? 'WebXR AR active — walk at 1:1 scale or switch to Tabletop hologram'
+              : 'WebXR VR active — use thumbsticks to walk & trigger to open doors',
+            'success'
+          );
 
           let lastXrTime = performance.now();
+          let snapTurnCooldown = 0;
           eng.renderer.setAnimationLoop((time: number, frame?: any) => {
             const dt = Math.min(0.08, (time - lastXrTime) / 1000);
             lastXrTime = time;
+            snapTurnCooldown = Math.max(0, snapTurnCooldown - dt);
 
-            // WebXR controller thumbstick locomotion with strict wall + NavMesh collision
+            // Apply live Tabletop vs 1:1 scale in AR
+            if (requestedKind === 'ar') {
+              const targetScale = arScaleModeRef.current === 'tabletop' ? 0.04 : 1;
+              if (Math.abs(eng.contentGroup.scale.x - targetScale) > 0.001) {
+                eng.contentGroup.scale.setScalar(targetScale);
+                if (targetScale < 1) {
+                  eng.contentGroup.position.set(-cx * targetScale, 0.85, -cz * targetScale - 1.1);
+                } else {
+                  eng.contentGroup.position.set(0, 0, 0);
+                }
+              }
+            }
+
+            // WebXR controller thumbstick locomotion + snap-turn with strict wall + NavMesh collision
             if (frame && session.inputSources) {
               for (const src of session.inputSources) {
                 const axes = src.gamepad?.axes;
-                if (axes && axes.length >= 4) {
-                  const strafe = Math.abs(axes[2]) > 0.14 ? axes[2] : 0;
-                  const fwd = Math.abs(axes[3]) > 0.14 ? -axes[3] : 0;
-                  if (strafe !== 0 || fwd !== 0) {
-                    const xrCam = eng.renderer.xr.getCamera();
-                    const dir = new THREE.Vector3();
-                    xrCam.getWorldDirection(dir);
-                    dir.y = 0;
-                    if (dir.lengthSq() > 0.001) dir.normalize();
-                    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
-                    const moveX = (dir.x * fwd + right.x * strafe) * 3.4 * dt;
-                    const moveZ = (dir.z * fwd + right.z * strafe) * 3.4 * dt;
-                    const flId = storeRef.current.activeFloorId;
-                    const flWalls = storeRef.current.scene.walls.filter((w) => w.floorId === flId);
-                    const flOpenings = storeRef.current.scene.openings.filter((o) => o.floorId === flId);
-                    const curX = eng.vrRig.position.x;
-                    const curZ = eng.vrRig.position.z;
-                    const navRes = eng.navMesh
-                      ? eng.navMesh.resolveMove(curX, curZ, curX + moveX, curZ + moveZ)
-                      : { x: curX + moveX, z: curZ + moveZ };
-                    const strict = resolveStrictWallCollision(
-                      curX,
-                      curZ,
-                      navRes.x,
-                      navRes.z,
-                      0.56,
-                      flWalls,
-                      flOpenings,
-                      activeFl?.width ?? 0,
-                      activeFl?.depth ?? 0,
-                      useMayaStore.getState().openDoors
-                    );
-                    eng.vrRig.position.x = strict.x;
-                    eng.vrRig.position.z = strict.z;
-                  }
+                if (!axes || axes.length < 2) continue;
+                const axX = axes.length >= 4 ? axes[2] : axes[0];
+                const axY = axes.length >= 4 ? axes[3] : axes[1];
+
+                // Right-hand thumbstick horizontal snap-turn (30° increments)
+                if (src.handedness === 'right' && Math.abs(axX) > 0.72 && snapTurnCooldown <= 0) {
+                  eng.vrRig.rotation.y += axX > 0 ? -Math.PI / 6 : Math.PI / 6;
+                  snapTurnCooldown = 0.28;
+                  continue;
+                }
+
+                const strafe = Math.abs(axX) > 0.14 ? axX : 0;
+                const fwd = Math.abs(axY) > 0.14 ? -axY : 0;
+                if (strafe !== 0 || fwd !== 0) {
+                  const xrCam = eng.renderer.xr.getCamera();
+                  const dir = new THREE.Vector3();
+                  xrCam.getWorldDirection(dir);
+                  dir.y = 0;
+                  if (dir.lengthSq() > 0.001) dir.normalize();
+                  const right = new THREE.Vector3()
+                    .crossVectors(dir, new THREE.Vector3(0, 1, 0))
+                    .normalize();
+                  const moveX = (dir.x * fwd + right.x * strafe) * 3.4 * dt;
+                  const moveZ = (dir.z * fwd + right.z * strafe) * 3.4 * dt;
+                  const flId = storeRef.current.activeFloorId;
+                  const flWalls = storeRef.current.scene.walls.filter((w) => w.floorId === flId);
+                  const flOpenings = storeRef.current.scene.openings.filter((o) => o.floorId === flId);
+                  const curX = eng.vrRig.position.x;
+                  const curZ = eng.vrRig.position.z;
+                  const navRes = eng.navMesh
+                    ? eng.navMesh.resolveMove(curX, curZ, curX + moveX, curZ + moveZ)
+                    : { x: curX + moveX, z: curZ + moveZ };
+                  const strict = resolveStrictWallCollision(
+                    curX,
+                    curZ,
+                    navRes.x,
+                    navRes.z,
+                    0.56,
+                    flWalls,
+                    flOpenings,
+                    activeFl?.width ?? 0,
+                    activeFl?.depth ?? 0,
+                    useMayaStore.getState().openDoors
+                  );
+                  eng.vrRig.position.x = strict.x;
+                  eng.vrRig.position.z = strict.z;
+                  // Keep FP coordinates synced with WebXR rig position
+                  eng.fpPosX = strict.x;
+                  eng.fpPosZ = strict.z;
                 }
               }
             }
@@ -5128,38 +5524,149 @@ export const Viewport3D: React.FC = () => {
           });
 
           session.addEventListener('end', () => {
+            session.removeEventListener('selectstart', onXrSelect);
             xrSessionRef.current = null;
+            xrActiveKindRef.current = null;
             eng.renderer.setAnimationLoop(null);
             if (eng.perspCamera.parent === eng.vrRig) {
               eng.vrRig.remove(eng.perspCamera);
               eng.scene.add(eng.perspCamera);
             }
+            restoreOpaqueScene();
             eng.orbit.enabled = !storeRef.current.firstPersonMode;
             setVrSessionState(false, 'off');
             eng.requestRender();
           });
           return;
         } catch {
-          // Fall through gracefully to interactive Stereo/Head-Look VR Immersion Preview
+          // Fall through gracefully to interactive AR Passthrough or Stereo VR Preview
         }
       }
 
+      // Graceful AR Camera Passthrough Mode when native WebXR AR isn't available on this device
+      if (requestedKind === 'ar') {
+        xrActiveKindRef.current = 'ar';
+        vrAutoWalkRef.current = !storeRef.current.firstPersonMode;
+        if (!storeRef.current.firstPersonMode) {
+          setFirstPersonMode(true);
+        }
+        setWalkCameraMode('first-person');
+        eng.scene.background = null;
+        eng.scene.fog = null;
+        eng.renderer.setClearColor(0x000000, 0);
+        setVrSessionState(true, 'ar-passthrough');
+
+        // Attempt live rear camera feed behind the transparent 3D WebGL canvas
+        if (navigator.mediaDevices?.getUserMedia) {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: 'environment' } },
+              audio: false,
+            });
+            arStreamRef.current = stream;
+            if (arVideoRef.current) {
+              arVideoRef.current.srcObject = stream;
+              await arVideoRef.current.play().catch(() => {});
+            }
+            setArCameraActive(true);
+            showToast(
+              'AR Passthrough Walk active — live camera overlay with 1st-person collision-safe movement',
+              'success'
+            );
+          } catch {
+            setArCameraActive(false);
+            showToast(
+              'AR Walk Mode active (camera permission unavailable — using transparent AR stage)',
+              'info'
+            );
+          }
+        } else {
+          showToast(
+            'AR Walk Mode active — drag to look around and walk with joystick or WASD',
+            'info'
+          );
+        }
+        eng.requestRender();
+        return;
+      }
+
       // Graceful interactive VR Immersion Walk & Stereo Preview when headset hardware isn't attached
+      xrActiveKindRef.current = 'vr';
       vrAutoWalkRef.current = !storeRef.current.firstPersonMode;
       if (!storeRef.current.firstPersonMode) {
         setFirstPersonMode(true);
       }
       setVrSessionState(true, 'stereo-preview');
       showToast(
-        'VR Immersion Walk active (no WebXR headset detected — drag to look around, WASD/Joystick to walk, toggle Stereo VR Eyes in banner)',
+        'VR Immersion Walk active — drag to look around, WASD/Joystick to walk, toggle Stereo VR Eyes in banner',
         'info'
       );
       eng.requestRender();
     };
 
-    void launchVr();
+    void launchXr();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vrToggleNonce]);
+
+  // Apply Tabletop vs 1:1 scale live during AR Passthrough / WebXR AR
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    if (vrMode === 'ar-passthrough' || vrMode === 'webxr-ar') {
+      const activeFl = storeRef.current.scene.floors.find((f) => f.id === storeRef.current.activeFloorId);
+      const cx = (activeFl?.width ?? 28) / 2;
+      const cz = (activeFl?.depth ?? 18) / 2;
+      if (arScaleMode === 'tabletop') {
+        eng.contentGroup.scale.setScalar(0.08);
+        eng.contentGroup.position.set(eng.fpPosX - cx * 0.08, 0.75, eng.fpPosZ - cz * 0.08 - 2.2);
+      } else {
+        eng.contentGroup.scale.setScalar(1);
+        eng.contentGroup.position.set(0, 0, 0);
+      }
+      eng.requestRender();
+    }
+  }, [arScaleMode, vrMode]);
+
+  // Optional mobile gyroscope head-look during VR/AR passthrough preview (non-blocking)
+  useEffect(() => {
+    if (vrMode !== 'ar-passthrough' && vrMode !== 'stereo-preview') return;
+    let lastAlpha: number | null = null;
+    let lastBeta: number | null = null;
+    const onOrientation = (ev: DeviceOrientationEvent) => {
+      if (ev.alpha === null || ev.beta === null) return;
+      const eng = engineRef.current;
+      if (!eng || !storeRef.current.firstPersonMode || eng.fpLookDragging) return;
+      if (lastAlpha !== null && lastBeta !== null) {
+        let dAlpha = ev.alpha - lastAlpha;
+        if (dAlpha > 180) dAlpha -= 360;
+        if (dAlpha < -180) dAlpha += 360;
+        const dBeta = ev.beta - lastBeta;
+        if (Math.abs(dAlpha) < 35 && Math.abs(dBeta) < 35) {
+          eng.fpYaw += THREE.MathUtils.degToRad(dAlpha) * 0.85;
+          eng.fpCamYaw = eng.fpYaw;
+          eng.fpPitch = Math.max(-1.15, Math.min(1.15, eng.fpPitch + THREE.MathUtils.degToRad(dBeta) * 0.65));
+          eng.perspCamera.rotation.order = 'YXZ';
+          eng.perspCamera.rotation.set(eng.fpPitch, eng.fpYaw, 0);
+          eng.requestRender();
+        }
+      }
+      lastAlpha = ev.alpha;
+      lastBeta = ev.beta;
+    };
+    window.addEventListener('deviceorientation', onOrientation);
+    return () => {
+      window.removeEventListener('deviceorientation', onOrientation);
+    };
+  }, [vrMode]);
+
+  useEffect(() => {
+    return () => {
+      if (arStreamRef.current) {
+        arStreamRef.current.getTracks().forEach((tr) => tr.stop());
+        arStreamRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     engineRef.current?.requestRender();
@@ -7501,6 +8008,239 @@ export const Viewport3D: React.FC = () => {
     sectionCutFlipped,
   ]);
 
+  // Independent 5D Cost Estimation & Color-Coded Budget Alert 3D Overlay (zero scene rebuild!)
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+
+    disposeObject3D(eng.fiveDGroup);
+    eng.fiveDGroup.clear();
+
+    if (!fiveDMode) {
+      eng.requestRender();
+      return;
+    }
+
+    const isMultiBuilding = drillLevel === 'campus';
+    const activeFl = sceneData.floors.find((f) => f.id === activeFloorId);
+    const buildingsToRender = isMultiBuilding
+      ? sceneData.buildings
+      : sceneData.buildings.filter((b) => b.id === activeBuildingId);
+    const clipPlanes = sectionCutEnabled ? [eng.clippingPlane] : [];
+    const initExploded5D = storeRef.current.explodedFactor;
+
+    const costSettings = {
+      globalContingencyPct: fiveDGlobalContingencyPct,
+      energyRatePerKwh: fiveDEnergyRatePerKwh,
+      facilityBudgetUsd: fiveDFacilityBudgetUsd,
+    };
+
+    const roomLookup = new Map<string, Room>();
+    for (const r of sceneData.rooms) roomLookup.set(r.id, r);
+    const floorLookup = new Map<string, string>();
+    for (const f of sceneData.floors) floorLookup.set(f.id, f.name);
+
+    // Pooled materials per alert level for crisp rendering & minimal draw state changes
+    const shellFillMats: Record<'over' | 'warning' | 'nominal', THREE.MeshBasicMaterial> = {
+      over: new THREE.MeshBasicMaterial({
+        color: '#EF4444',
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        clippingPlanes: clipPlanes,
+      }),
+      warning: new THREE.MeshBasicMaterial({
+        color: '#F59E0B',
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+        clippingPlanes: clipPlanes,
+      }),
+      nominal: new THREE.MeshBasicMaterial({
+        color: '#10B981',
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+        clippingPlanes: clipPlanes,
+      }),
+    };
+    const shellEdgeMats: Record<'over' | 'warning' | 'nominal', THREE.LineBasicMaterial> = {
+      over: new THREE.LineBasicMaterial({
+        color: '#F87171',
+        transparent: true,
+        opacity: 0.92,
+        clippingPlanes: clipPlanes,
+      }),
+      warning: new THREE.LineBasicMaterial({
+        color: '#FBBF24',
+        transparent: true,
+        opacity: 0.85,
+        clippingPlanes: clipPlanes,
+      }),
+      nominal: new THREE.LineBasicMaterial({
+        color: '#34D399',
+        transparent: true,
+        opacity: 0.72,
+        clippingPlanes: clipPlanes,
+      }),
+    };
+    const ringMats: Record<'over' | 'warning' | 'nominal', THREE.MeshBasicMaterial> = {
+      over: new THREE.MeshBasicMaterial({
+        color: '#EF4444',
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: clipPlanes,
+      }),
+      warning: new THREE.MeshBasicMaterial({
+        color: '#F59E0B',
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: clipPlanes,
+      }),
+      nominal: new THREE.MeshBasicMaterial({
+        color: '#10B981',
+        transparent: true,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: clipPlanes,
+      }),
+    };
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const unitEdgesGeo = new THREE.EdgesGeometry(unitBoxGeo);
+    const unitRingGeo = new THREE.RingGeometry(0.84, 1.0, 24);
+    const unitPinGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 6);
+
+    buildingsToRender.forEach((bldg) => {
+      const ox = isMultiBuilding ? bldg.originX : 0;
+      const oz = isMultiBuilding ? bldg.originZ : 0;
+      const bldgFloors =
+        isMultiBuilding || showAllFloors || drillLevel === 'building'
+          ? sceneData.floors.filter((f) => f.buildingId === bldg.id)
+          : activeFl && activeFl.buildingId === bldg.id
+            ? [activeFl]
+            : [];
+
+      bldgFloors.forEach((floor) => {
+        const floorAssets = sceneData.assets.filter(
+          (a) => a.floorId === floor.id && !a.hidden
+        );
+        if (floorAssets.length === 0) return;
+
+        const floorFiveDGrp = new THREE.Group();
+        floorFiveDGrp.position.set(
+          ox,
+          floor.elevation + initExploded5D * floor.levelIndex * 5.2,
+          oz
+        );
+        floorFiveDGrp.userData.decompFloor = {
+          baseY: floor.elevation,
+          levelIndex: floor.levelIndex,
+        };
+        eng.fiveDGroup.add(floorFiveDGrp);
+
+        floorAssets.forEach((asset) => {
+          const ev = evaluateAssetCost5D(asset, costSettings, roomLookup, floorLookup);
+          if (fiveDBudgetFilter !== 'all' && ev.alertLevel !== fiveDBudgetFilter) return;
+
+          const pad = 0.08;
+          const bw = Math.max(0.35, asset.width + pad);
+          const bh = Math.max(0.35, asset.height + pad * 0.5);
+          const bd = Math.max(0.35, asset.depth + pad);
+
+          const assetAnchor = new THREE.Group();
+          assetAnchor.position.set(asset.x, asset.y, asset.z);
+          assetAnchor.rotation.y = asset.rotationY || 0;
+
+          // 1. Translucent color-coded 3D bounding shell + crisp wireframe outline
+          const shell = new THREE.Mesh(unitBoxGeo, shellFillMats[ev.alertLevel]);
+          shell.scale.set(bw, bh, bd);
+          shell.position.y = bh / 2;
+          assetAnchor.add(shell);
+
+          const outline = new THREE.LineSegments(unitEdgesGeo, shellEdgeMats[ev.alertLevel]);
+          outline.scale.set(bw, bh, bd);
+          outline.position.y = bh / 2;
+          assetAnchor.add(outline);
+
+          // 2. Floor-level color-coded budget alert halo ring
+          const ringRadius = Math.max(bw, bd) * 0.66;
+          const ring = new THREE.Mesh(unitRingGeo, ringMats[ev.alertLevel]);
+          ring.rotation.x = -Math.PI / 2;
+          ring.scale.set(ringRadius, ringRadius, 1);
+          ring.position.y = 0.04;
+          assetAnchor.add(ring);
+
+          // 3. Leader pin + floating budget status sprite badge
+          const pinH = ev.alertLevel === 'over' ? 0.85 : ev.alertLevel === 'warning' ? 0.65 : 0.48;
+          const pin = new THREE.Mesh(unitPinGeo, ringMats[ev.alertLevel]);
+          pin.scale.set(1, pinH, 1);
+          pin.position.y = bh + pinH / 2;
+          assetAnchor.add(pin);
+
+          let primaryLine = ev.shortBadge;
+          let secondaryLine = `CAPEX ${formatUsdCompact(ev.totalCapexUsd)}`;
+          if (fiveDMetric === 'capex') {
+            primaryLine = formatUsdCompact(ev.totalCapexUsd);
+            secondaryLine = `Cap ${formatUsdCompact(ev.budgetCapexUsd)}`;
+          } else if (fiveDMetric === 'tco5y') {
+            primaryLine = `5Y ${formatUsdCompact(ev.tco5YearUsd)}`;
+            secondaryLine = ev.shortBadge;
+          } else if (fiveDMetric === 'opex') {
+            primaryLine = `${formatUsdCompact(ev.annualOpexUsd)}/yr`;
+            secondaryLine = `Pwr ${formatUsdCompact(ev.annualEnergyCostUsd)}/yr`;
+          }
+
+          const badgeTex = createFiveDCostBadgeTexture(
+            asset.assetId || asset.name,
+            primaryLine,
+            secondaryLine,
+            ev.alertColor
+          );
+          const spriteMat = new THREE.SpriteMaterial({
+            map: badgeTex,
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+          });
+          const sprite = new THREE.Sprite(spriteMat);
+          const badgeScale = ev.alertLevel === 'over' ? 1.55 : 1.32;
+          sprite.scale.set(badgeScale * 1.45, badgeScale * 0.54, 1);
+          sprite.position.set(0, bh + pinH + 0.34, 0);
+          sprite.renderOrder = ev.alertLevel === 'over' ? 24 : 20;
+          assetAnchor.add(sprite);
+
+          floorFiveDGrp.add(assetAnchor);
+        });
+      });
+    });
+
+    eng.requestRender();
+  }, [
+    fiveDMode,
+    fiveDMetric,
+    fiveDBudgetFilter,
+    fiveDGlobalContingencyPct,
+    fiveDEnergyRatePerKwh,
+    fiveDFacilityBudgetUsd,
+    sceneData.assets,
+    sceneData.rooms,
+    sceneData.floors,
+    sceneData.buildings,
+    activeFloorId,
+    activeBuildingId,
+    drillLevel,
+    showAllFloors,
+    sectionCutEnabled,
+    sectionCutHeight,
+    sectionCutAxis,
+    sectionCutFlipped,
+  ]);
+
   // Independent 3D IT Network Port & Cable Trace Overlay
   useEffect(() => {
     const eng = engineRef.current;
@@ -7786,6 +8526,7 @@ export const Viewport3D: React.FC = () => {
     applyDecomp(eng.contentGroup);
     applyDecomp(eng.flowsGroup);
     applyDecomp(eng.hvacGroup);
+    applyDecomp(eng.fiveDGroup);
     applyDecomp(eng.traceGroup);
     applyDecomp(eng.heatmapGroup);
 
@@ -8207,8 +8948,30 @@ export const Viewport3D: React.FC = () => {
   };
 
   return (
-    <div className="relative w-full h-full overflow-hidden select-none touch-none">
-      <div ref={mountRef} className="w-full h-full touch-none" />
+    <div
+      dir="ltr"
+      className="relative w-full h-full overflow-hidden select-none touch-none bg-[#0A0A0D]"
+    >
+      {/* Live Camera AR Passthrough Background Feed (mounted behind transparent WebGL canvas when AR passthrough is active) */}
+      <video
+        ref={arVideoRef}
+        playsInline
+        muted
+        autoPlay
+        className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-300 ${
+          vrMode === 'ar-passthrough' && arCameraActive ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      {vrMode === 'ar-passthrough' && !arCameraActive && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 45%, rgba(16,185,129,0.16) 0%, rgba(10,14,22,0.92) 72%)',
+          }}
+        />
+      )}
+      <div ref={mountRef} className="relative z-10 w-full h-full touch-none" />
 
       {/* Live 3D Snap-to-Grid / Snap-to-Wall / Door & Window Drop-Zone Placement Indicator */}
       {!firstPersonMode &&
@@ -8999,17 +9762,53 @@ export const Viewport3D: React.FC = () => {
             <div className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-[#0C1520]/95 border border-cyan-500/60 text-cyan-50 text-[11px] shadow-2xl overflow-x-auto max-w-full">
               <span className="flex items-center gap-1.5 font-semibold text-cyan-300 whitespace-nowrap shrink-0">
                 <Glasses className="w-3.5 h-3.5" />
-                {vrMode === 'webxr' ? 'WebXR VR Active' : 'VR Immersion Walk'}
+                {vrMode === 'webxr'
+                  ? t.viewport.webxrVrActive
+                  : vrMode === 'webxr-ar'
+                    ? t.viewport.webxrArActive
+                    : vrMode === 'ar-passthrough'
+                      ? t.viewport.arPassthroughWalk
+                      : t.viewport.vrImmersionWalk}
               </span>
               <span className="hidden md:inline text-cyan-700">|</span>
               <span className="hidden md:inline font-mono text-[10px] text-cyan-100/80 whitespace-nowrap">
                 {vrMode === 'webxr'
-                  ? 'Headset Tracked · Thumbstick Walk'
-                  : 'Drag to Turn Head · WASD / Joystick Walk'}
+                  ? t.viewport.vrSubtitleWebxr
+                  : vrMode === 'webxr-ar'
+                    ? t.viewport.arSubtitleWebxr
+                    : vrMode === 'ar-passthrough'
+                      ? t.viewport.arSubtitlePassthrough
+                      : t.viewport.vrSubtitlePreview}
               </span>
-              {vrMode !== 'webxr' && (
+
+              {/* VR <-> AR Mode Switcher */}
+              <span className="text-cyan-800">|</span>
+              <button
+                type="button"
+                onClick={() => requestXrToggle(xrRequestedKind === 'ar' ? 'vr' : 'ar')}
+                className="px-2 py-0.5 rounded-lg bg-zinc-800 hover:bg-cyan-600 text-cyan-200 hover:text-white text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                title={xrRequestedKind === 'ar' ? t.viewport.switchToVr : t.viewport.switchToAr}
+              >
+                {xrRequestedKind === 'ar' ? t.viewport.switchToVr : t.viewport.switchToAr}
+              </button>
+
+              {/* AR Scale Toggle: 1:1 Walk vs Tabletop 1:25 */}
+              {(vrMode === 'webxr-ar' || vrMode === 'ar-passthrough') && (
+                <button
+                  type="button"
+                  onClick={() => setArScaleMode((m) => (m === '1:1' ? 'tabletop' : '1:1'))}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    arScaleMode === 'tabletop'
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'bg-zinc-800 text-emerald-200 hover:bg-zinc-700'
+                  }`}
+                >
+                  {arScaleMode === 'tabletop' ? t.viewport.scaleTabletop : t.viewport.scale1to1}
+                </button>
+              )}
+
+              {vrMode === 'stereo-preview' && (
                 <>
-                  <span className="text-cyan-800">|</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -9023,7 +9822,9 @@ export const Viewport3D: React.FC = () => {
                     title="Toggle 1st-Person Eye View vs 3rd-Person MAYA Character (V)"
                   >
                     <User className="w-3 h-3" />
-                    {walkCameraMode === 'third-person' ? '3rd Person · MAYA' : '1st Person'}
+                    {walkCameraMode === 'third-person'
+                      ? t.viewport.thirdPersonMaya
+                      : t.viewport.firstPerson}
                   </button>
                   <button
                     type="button"
@@ -9035,16 +9836,16 @@ export const Viewport3D: React.FC = () => {
                     }`}
                     title="Toggle Side-by-Side Stereoscopic VR Preview"
                   >
-                    {vrStereoSplit ? 'Stereo SBS On' : 'Stereo Eyes'}
+                    {vrStereoSplit ? t.viewport.stereoOn : t.viewport.stereoEyes}
                   </button>
                 </>
               )}
               <button
                 type="button"
-                onClick={requestVrToggle}
+                onClick={() => requestXrToggle(xrRequestedKind)}
                 className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
-                <X className="w-3 h-3" /> Exit VR
+                <X className="w-3 h-3" /> {t.viewport.exitXr}
               </button>
             </div>
           )}
@@ -9053,8 +9854,8 @@ export const Viewport3D: React.FC = () => {
             <div className="pointer-events-auto flex items-center justify-between sm:justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 rounded-2xl bg-[#111116]/95 border border-violet-500/50 text-zinc-100 text-[10.5px] sm:text-[11px] shadow-2xl max-w-[calc(100vw-16px)]">
               <span className="flex items-center gap-1 font-semibold text-violet-300 whitespace-nowrap shrink-0">
                 <Footprints className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Walk Mode</span>
-                <span className="sm:hidden">Walk</span>
+                <span className="hidden sm:inline">{t.viewport.walkMode}</span>
+                <span className="sm:hidden">{t.viewport.walkShort}</span>
               </span>
               <span className="hidden lg:inline text-zinc-600">|</span>
               <span className="hidden lg:inline font-mono text-[10px] text-zinc-300 whitespace-nowrap">
@@ -9075,7 +9876,9 @@ export const Viewport3D: React.FC = () => {
               >
                 <User className="w-3 h-3" />
                 <span className="hidden sm:inline">
-                  {walkCameraMode === 'third-person' ? '3rd Person · MAYA' : '1st Person'}
+                  {walkCameraMode === 'third-person'
+                    ? t.viewport.thirdPersonMaya
+                    : t.viewport.firstPerson}
                 </span>
                 <span className="sm:hidden">{walkCameraMode === 'third-person' ? '3P' : '1P'}</span>
               </button>
@@ -10708,6 +11511,79 @@ export const Viewport3D: React.FC = () => {
           </>
         );
       })()}
+      {/* 5D Cost Estimation Floating Legend & Quick Controls (Zero blur over WebGL) */}
+      {fiveDMode && fiveDSummary && !firstPersonMode && (
+        <div className="absolute bottom-3 left-3 z-30 pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#111118]/95 border border-zinc-700/90 shadow-2xl text-[10px] text-zinc-100 max-w-[calc(100%-24px)]">
+          <div className="flex items-center gap-1.5 pr-1.5 border-r border-zinc-700/80 font-semibold text-emerald-400 whitespace-nowrap">
+            <DollarSign className="w-3.5 h-3.5 shrink-0" />
+            <span>5D Cost</span>
+          </div>
+
+          {(
+            [
+              { id: 'all', label: 'All', count: fiveDSummary.assetCount, dot: '#A1A1AA' },
+              { id: 'over', label: 'Over', count: fiveDSummary.overCount, dot: '#EF4444' },
+              { id: 'warning', label: 'Near Cap', count: fiveDSummary.warningCount, dot: '#F59E0B' },
+              { id: 'nominal', label: 'On Budget', count: fiveDSummary.nominalCount, dot: '#10B981' },
+            ] as { id: FiveDBudgetFilter; label: string; count: number; dot: string }[]
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setFiveDBudgetFilter(item.id)}
+              className={`h-6 px-2 rounded-md border font-mono tabular-nums flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                fiveDBudgetFilter === item.id
+                  ? 'border-zinc-200 bg-zinc-800 text-white font-semibold'
+                  : 'border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-600'
+              }`}
+            >
+              <span
+                className="w-2 h-2 rounded-xs shrink-0"
+                style={{ backgroundColor: item.dot }}
+              />
+              <span>{item.label}</span>
+              <span className="text-zinc-400">{item.count}</span>
+            </button>
+          ))}
+
+          <select
+            value={fiveDMetric}
+            onChange={(e) => setFiveDMetric(e.target.value as FiveDMetricMode)}
+            aria-label="5D Metric Overlay"
+            className="h-6 px-1.5 rounded-md border border-zinc-700 bg-zinc-900 text-[10px] text-zinc-100 outline-none cursor-pointer"
+          >
+            <option value="variance">Variance %</option>
+            <option value="capex">Total CAPEX</option>
+            <option value="tco5y">5Y TCO</option>
+            <option value="opex">Annual OPEX</option>
+          </select>
+
+          <span className="hidden sm:inline font-mono tabular-nums text-zinc-300 px-1">
+            {formatUsdCompact(fiveDSummary.totalCapexUsd)} / {formatUsdCompact(fiveDSummary.totalBudgetCapexUsd)}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setFiveDPanelOpen(!fiveDPanelOpen)}
+            className={`h-6 px-2 rounded-md border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+              fiveDPanelOpen
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-emerald-500'
+            }`}
+          >
+            {fiveDPanelOpen ? 'Hide Ledger' : 'Cost Manager'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFiveDMode(false)}
+            title="Exit 5D Cost Mode"
+            className="h-6 w-6 rounded-md border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

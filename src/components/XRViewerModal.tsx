@@ -19,6 +19,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useTwinStore } from '../store/useTwinStore';
+import { useI18n } from '../store/useI18nStore';
 import { buildProceduralEquipmentGroup } from '../engine/equipmentBuilder';
 import { DEFAULT_MATERIALS } from '../data/materialsLibrary';
 import { getProceduralMaterial } from '../engine/proceduralTextures';
@@ -110,12 +111,14 @@ function buildCompactTwinGroup(scene: DigitalTwinScene, activeFloorId: string): 
 }
 
 export const XRViewerModal: React.FC = () => {
+  const { t } = useI18n();
   const showXRModal = useTwinStore((s) => s.showXRModal);
   const setShowXRModal = useTwinStore((s) => s.setShowXRModal);
   const scene = useTwinStore((s) => s.scene);
   const activeFloorId = useTwinStore((s) => s.activeFloorId);
   const setFirstPersonMode = useTwinStore((s) => s.setFirstPersonMode);
   const setViewMode = useTwinStore((s) => s.setViewMode);
+  const requestXrToggle = useTwinStore((s) => s.requestXrToggle);
   const flyToCamera = useTwinStore((s) => s.flyToCamera);
   const focusEntity = useTwinStore((s) => s.focusEntity);
   const completeOnboardingStep = useTwinStore((s) => s.completeOnboardingStep);
@@ -490,19 +493,45 @@ export const XRViewerModal: React.FC = () => {
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-white truncate">
-                AR Camera Surface Detection &amp; Stereoscopic VR Studio
+                {t.xrModal.title}
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                Live camera plane tracking, anchored 3D hologram projection, dual-eye VR &amp; QR inspection
+                {t.xrModal.subtitle}
               </p>
             </div>
           </div>
-          <button
-            onClick={() => setShowXRModal(false)}
-            className="p-2 rounded-xl text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-zinc-800 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('3d-perspective');
+                setShowXRModal(false);
+                setTimeout(() => requestXrToggle('vr'), 90);
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Glasses className="w-3.5 h-3.5" />
+              {t.xrModal.launchVrNow}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('3d-perspective');
+                setShowXRModal(false);
+                setTimeout(() => requestXrToggle('ar'), 90);
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              {t.xrModal.launchArNow}
+            </button>
+            <button
+              onClick={() => setShowXRModal(false)}
+              className="p-2 rounded-xl text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-zinc-800 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Mode Tabs */}
@@ -510,33 +539,55 @@ export const XRViewerModal: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             {(
               [
-                { id: 'ar-surface', label: 'AR Surface Detection', icon: <ScanLine className="w-3.5 h-3.5" /> },
-                { id: 'vr-stereo', label: 'VR Stereoscopic Dual-Eye', icon: <Glasses className="w-3.5 h-3.5" /> },
-                { id: 'walkthrough', label: 'Walkthrough & QR Codes', icon: <Footprints className="w-3.5 h-3.5" /> },
+                { id: 'ar-surface', label: t.xrModal.tabAr, icon: <ScanLine className="w-3.5 h-3.5" /> },
+                { id: 'vr-stereo', label: t.xrModal.tabVr, icon: <Glasses className="w-3.5 h-3.5" /> },
+                { id: 'walkthrough', label: t.xrModal.tabWalk, icon: <Footprints className="w-3.5 h-3.5" /> },
               ] as const
-            ).map((t) => (
+            ).map((tabItem) => (
               <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
+                key={tabItem.id}
+                onClick={() => setTab(tabItem.id)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  tab === t.id
+                  tab === tabItem.id
                     ? 'bg-violet-600 text-white shadow-xs'
                     : 'bg-zinc-100 dark:bg-[#191922] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
                 }`}
               >
-                {t.icon}
-                {t.label}
+                {tabItem.icon}
+                {tabItem.label}
               </button>
             ))}
           </div>
 
-          <div className="hidden md:flex items-center gap-2 text-[10.5px] font-mono shrink-0">
-            <span className={xrStatus.arSupported ? 'text-emerald-400' : 'text-zinc-400'}>
-              WebXR AR: {xrStatus.checked ? (xrStatus.arSupported ? 'Ready' : 'Camera Fallback') : '...'}
+          <div className="flex items-center gap-2 text-[10.5px] font-mono shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('3d-perspective');
+                setShowXRModal(false);
+                setTimeout(() => requestXrToggle('vr'), 90);
+              }}
+              className="sm:hidden px-2 py-1 rounded-lg bg-cyan-500 text-zinc-950 font-bold"
+            >
+              VR
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('3d-perspective');
+                setShowXRModal(false);
+                setTimeout(() => requestXrToggle('ar'), 90);
+              }}
+              className="sm:hidden px-2 py-1 rounded-lg bg-emerald-500 text-zinc-950 font-bold"
+            >
+              AR
+            </button>
+            <span className={`hidden md:inline ${xrStatus.arSupported ? 'text-emerald-400' : 'text-zinc-400'}`}>
+              WebXR AR: {xrStatus.checked ? (xrStatus.arSupported ? t.xrModal.arSupported : t.xrModal.fallbackReady) : '...'}
             </span>
-            <span className="text-zinc-600">·</span>
-            <span className={xrStatus.vrSupported ? 'text-emerald-400' : 'text-zinc-400'}>
-              WebXR VR: {xrStatus.checked ? (xrStatus.vrSupported ? 'Headset' : 'Stereo Desktop') : '...'}
+            <span className="hidden md:inline text-zinc-600">·</span>
+            <span className={`hidden md:inline ${xrStatus.vrSupported ? 'text-emerald-400' : 'text-zinc-400'}`}>
+              WebXR VR: {xrStatus.checked ? (xrStatus.vrSupported ? t.xrModal.vrSupported : t.xrModal.fallbackReady) : '...'}
             </span>
           </div>
         </div>
