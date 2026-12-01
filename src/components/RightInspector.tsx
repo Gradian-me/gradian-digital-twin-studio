@@ -71,6 +71,7 @@ import {
 import { fetchApiJson } from '../utils/safeJson';
 import { computeFlowRoomSequence } from '../utils/flowAnalytics';
 import { getRoomAreaSqm } from '../utils/polygonSpaces';
+import { useI18n } from '../store/useI18nStore';
 import type {
   AnalyticsMetric,
   CleanroomGrade,
@@ -78,6 +79,7 @@ import type {
   MaterialDef,
   OpeningSubtype,
   ProposedAIAction,
+  StaircaseStyle,
   WallPresetId,
 } from '../types/twin';
 
@@ -118,6 +120,8 @@ export const RightInspector: React.FC = () => {
 
   const setRightTab = useTwinStore((s) => s.setRightTab);
   const setActiveTool = useTwinStore((s) => s.setActiveTool);
+  const setActiveFloor = useTwinStore((s) => s.setActiveFloor);
+  const selectEntity = useTwinStore((s) => s.selectEntity);
   const setViewMode = useTwinStore((s) => s.setViewMode);
   const setSelectedMaterialId = useTwinStore((s) => s.setSelectedMaterialId);
 
@@ -185,6 +189,10 @@ export const RightInspector: React.FC = () => {
   const showHvacOverlay = useTwinStore((s) => s.showHvacOverlay);
   const setShowHvacOverlay = useTwinStore((s) => s.setShowHvacOverlay);
   const updateRoomHvac = useTwinStore((s) => s.updateRoomHvac);
+  const updateStaircase = useTwinStore((s) => s.updateStaircase);
+  const reSnapStaircaseToNavMesh = useTwinStore((s) => s.reSnapStaircaseToNavMesh);
+  const deleteStaircase = useTwinStore((s) => s.deleteStaircase);
+  const { t: i18n } = useI18n();
 
   const riskIncidents = useRiskIncidentStore((s) => s.incidents);
   const openRiskModal = useRiskIncidentStore((s) => s.openRiskModal);
@@ -237,6 +245,10 @@ export const RightInspector: React.FC = () => {
   const selAsset = primarySel?.type === 'asset' ? scene.assets.find((a) => a.id === primarySel.id) : null;
   const selCamera = primarySel?.type === 'camera' ? scene.cameras.find((c) => c.id === primarySel.id) : null;
   const selFlow = primarySel?.type === 'flow' ? scene.flows.find((f) => f.id === primarySel.id) : null;
+  const selStaircase =
+    primarySel?.type === 'staircase'
+      ? (scene.staircases ?? []).find((st) => st.id === primarySel.id)
+      : null;
   const selFloor = scene.floors.find((f) => f.id === activeFloorId);
 
   const allMaterials = useMemo(() => {
@@ -383,14 +395,14 @@ export const RightInspector: React.FC = () => {
   };
 
   const tabs: { id: RightPanelTab; label: string; icon: React.ReactNode; count?: number }[] = [
-    { id: 'properties', label: 'Props', icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: 'materials', label: 'Mat', icon: <PaintBucket className="w-3.5 h-3.5" /> },
-    { id: 'cameras', label: 'Cam', icon: <Camera className="w-3.5 h-3.5" /> },
-    { id: 'analytics', label: 'KPI', icon: <BarChart3 className="w-3.5 h-3.5" /> },
-    { id: 'flows', label: 'Flow', icon: <Waypoints className="w-3.5 h-3.5" /> },
-    { id: 'validation', label: 'Warn', icon: <AlertTriangle className="w-3.5 h-3.5" />, count: validationIssues.length },
-    { id: 'copilot', label: 'AI', icon: <Sparkles className="w-3.5 h-3.5" /> },
-    { id: 'schema', label: 'SQL', icon: <Database className="w-3.5 h-3.5" /> },
+    { id: 'properties', label: i18n.panels.properties, icon: <Sliders className="w-3.5 h-3.5" /> },
+    { id: 'materials', label: i18n.panels.materials, icon: <PaintBucket className="w-3.5 h-3.5" /> },
+    { id: 'cameras', label: i18n.panels.cameras, icon: <Camera className="w-3.5 h-3.5" /> },
+    { id: 'analytics', label: i18n.panels.analytics, icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { id: 'flows', label: i18n.panels.flows, icon: <Waypoints className="w-3.5 h-3.5" /> },
+    { id: 'validation', label: i18n.panels.validation, icon: <AlertTriangle className="w-3.5 h-3.5" />, count: validationIssues.length },
+    { id: 'copilot', label: i18n.panels.copilot, icon: <Sparkles className="w-3.5 h-3.5" /> },
+    { id: 'schema', label: i18n.panels.schema, icon: <Database className="w-3.5 h-3.5" /> },
   ];
 
   const multiAssetCount = selected.filter((s) => s.type === 'asset').length;
@@ -2343,22 +2355,24 @@ export const RightInspector: React.FC = () => {
                 )}
               </div>
 
-              {!isReadOnly && (
-                <button
-                  onClick={() => {
-                    setEditingFlowId(editingFlowId === selFlow.id ? null : selFlow.id);
-                    setViewMode('split');
-                  }}
-                  className={`w-full flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                    editingFlowId === selFlow.id
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'bg-violet-600 hover:bg-violet-500 text-white'
-                  }`}
-                >
-                  <Waypoints className="w-3.5 h-3.5" />
-                  {editingFlowId === selFlow.id ? 'Exit Node Modify Mode' : 'Modify Flow Nodes in 2D'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const nextId = editingFlowId === selFlow.id ? null : selFlow.id;
+                  if (nextId && useTwinStore.getState().firstPersonMode) {
+                    useTwinStore.getState().setFirstPersonMode(false);
+                  }
+                  setEditingFlowId(nextId);
+                }}
+                className={`w-full flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  editingFlowId === selFlow.id
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'bg-violet-600 hover:bg-violet-500 text-white'
+                }`}
+              >
+                <Waypoints className="w-3.5 h-3.5" />
+                {editingFlowId === selFlow.id ? 'Exit Node Modify Mode' : 'Modify Flow Nodes (2D & 3D)'}
+              </button>
 
               <fieldset disabled={isReadOnly} className="grid grid-cols-2 gap-2 min-w-0 disabled:opacity-80">
                 <label className="space-y-1">
@@ -2409,11 +2423,365 @@ export const RightInspector: React.FC = () => {
                   Show Legend
                 </label>
               </div>
+
+              {/* Interactive Waypoint Nodes Coordinate Editor */}
+              <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold text-zinc-500 dark:text-zinc-400">
+                    Waypoints ({selFlow.points.length})
+                  </span>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const last = selFlow.points[selFlow.points.length - 1] ?? { x: 4, z: 4 };
+                        updateFlowRoute(selFlow.id, {
+                          points: [
+                            ...selFlow.points,
+                            { x: Number((last.x + 2).toFixed(2)), z: Number(last.z.toFixed(2)) },
+                          ],
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-600/15 text-violet-600 dark:text-violet-300 hover:bg-violet-600 hover:text-white text-[10px] font-semibold transition cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> Add Node
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-40 overflow-y-auto space-y-1 pe-0.5">
+                  {selFlow.points.map((pt, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-[24px_1fr_1fr_24px] items-center gap-1.5 text-[10.5px]"
+                    >
+                      <span className="font-mono text-[10px] font-bold text-center text-violet-500">
+                        #{idx + 1}
+                      </span>
+                      <input
+                        type="number"
+                        step="0.2"
+                        disabled={isReadOnly}
+                        value={pt.x}
+                        aria-label={`Waypoint ${idx + 1} X`}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isNaN(v)) return;
+                          const next = selFlow.points.map((p, i) =>
+                            i === idx ? { ...p, x: Number(v.toFixed(2)) } : p
+                          );
+                          updateFlowRoute(selFlow.id, { points: next });
+                        }}
+                        className="w-full px-1.5 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700 font-mono tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        step="0.2"
+                        disabled={isReadOnly}
+                        value={pt.z}
+                        aria-label={`Waypoint ${idx + 1} Z`}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isNaN(v)) return;
+                          const next = selFlow.points.map((p, i) =>
+                            i === idx ? { ...p, z: Number(v.toFixed(2)) } : p
+                          );
+                          updateFlowRoute(selFlow.id, { points: next });
+                        }}
+                        className="w-full px-1.5 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700 font-mono tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        disabled={isReadOnly || selFlow.points.length <= 2}
+                        onClick={() =>
+                          updateFlowRoute(selFlow.id, {
+                            points: selFlow.points.filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="p-1 rounded text-zinc-400 hover:text-rose-500 disabled:opacity-30 cursor-pointer"
+                        title="Remove Waypoint"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 
+          {/* Selected STAIRCASE Properties */}
+          {selStaircase && (() => {
+            const bFloors = scene.floors
+              .filter((f) => f.buildingId === selStaircase.buildingId)
+              .sort((a, b) => a.levelIndex - b.levelIndex);
+            const fromFl = scene.floors.find((f) => f.id === selStaircase.fromFloorId);
+            const toFl = scene.floors.find((f) => f.id === selStaircase.toFloorId);
+            const rotDeg = Math.round(((selStaircase.rotationY * 180) / Math.PI + 360) % 360);
+            return (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200 dark:border-zinc-800">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {i18n.toolbar.staircase} · {selStaircase.code}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold border ${
+                          selStaircase.navMeshSnapped
+                            ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/40'
+                            : 'bg-amber-500/15 text-amber-500 border-amber-500/40'
+                        }`}
+                      >
+                        {selStaircase.navMeshSnapped
+                          ? i18n.staircase.navMeshSnapped
+                          : i18n.staircase.navMeshPending}
+                      </span>
+                    </div>
+                    <input
+                      value={selStaircase.name}
+                      disabled={isReadOnly}
+                      onChange={(e) => updateStaircase(selStaircase.id, { name: e.target.value })}
+                      className="font-semibold text-sm bg-transparent w-full focus:outline-none text-zinc-900 dark:text-zinc-100 disabled:opacity-90"
+                    />
+                  </div>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => deleteStaircase(selStaircase.id)}
+                      className="p-1.5 rounded text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                      title={i18n.staircase.deleteStaircase}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* NavMesh Snap Status & Action */}
+                <div className="p-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2">
+                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span>
+                      {fromFl?.code ?? '?'} ↔ {toFl?.code ?? '?'}
+                    </span>
+                    <span className="font-mono text-[10px] tabular-nums">
+                      ΔH{' '}
+                      {fromFl && toFl
+                        ? `${Math.abs(toFl.elevation - fromFl.elevation).toFixed(2)}m`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-[9.5px] text-zinc-600 dark:text-zinc-300 tabular-nums">
+                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-[#101016] border border-zinc-200 dark:border-zinc-800">
+                      <div className="text-[8.5px] text-zinc-400">{i18n.staircase.fromFloor}</div>
+                      <div>
+                        ({selStaircase.bottomLanding.x.toFixed(1)}, {selStaircase.bottomLanding.z.toFixed(1)})
+                      </div>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-[#101016] border border-zinc-200 dark:border-zinc-800">
+                      <div className="text-[8.5px] text-zinc-400">{i18n.staircase.toFloor}</div>
+                      <div>
+                        ({selStaircase.topLanding.x.toFixed(1)}, {selStaircase.topLanding.z.toFixed(1)})
+                      </div>
+                    </div>
+                  </div>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => reSnapStaircaseToNavMesh(selStaircase.id)}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                    >
+                      {i18n.staircase.reSnapNavMesh}
+                    </button>
+                  )}
+                </div>
+
+                <fieldset disabled={isReadOnly} className="space-y-2.5 min-w-0 disabled:opacity-80">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.panels.codeLabel}</span>
+                      <input
+                        value={selStaircase.code}
+                        onChange={(e) => updateStaircase(selStaircase.id, { code: e.target.value })}
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700 font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.staircase.style}</span>
+                      <select
+                        value={selStaircase.style}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, { style: e.target.value as StaircaseStyle })
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      >
+                        <option value="straight">{i18n.staircase.styleStraight}</option>
+                        <option value="l-shaped">{i18n.staircase.styleLShaped}</option>
+                        <option value="u-shaped">{i18n.staircase.styleUShaped}</option>
+                        <option value="spiral">{i18n.staircase.styleSpiral}</option>
+                        <option value="cleanroom-core">{i18n.staircase.styleFireCore}</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.staircase.fromFloor}</span>
+                      <select
+                        value={selStaircase.fromFloorId}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, { fromFloorId: e.target.value })
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      >
+                        {bFloors.map((fl) => (
+                          <option key={fl.id} value={fl.id} disabled={fl.id === selStaircase.toFloorId}>
+                            {fl.code} · {fl.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.staircase.toFloor}</span>
+                      <select
+                        value={selStaircase.toFloorId}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, { toFloorId: e.target.value })
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      >
+                        {bFloors.map((fl) => (
+                          <option key={fl.id} value={fl.id} disabled={fl.id === selStaircase.fromFloorId}>
+                            {fl.code} · {fl.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">Pos X (m)</span>
+                      <input
+                        type="number"
+                        step={0.25}
+                        value={Number(selStaircase.x.toFixed(2))}
+                        onChange={(e) => updateStaircase(selStaircase.id, { x: Number(e.target.value) })}
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">Pos Z (m)</span>
+                      <input
+                        type="number"
+                        step={0.25}
+                        value={Number(selStaircase.z.toFixed(2))}
+                        onChange={(e) => updateStaircase(selStaircase.id, { z: Number(e.target.value) })}
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.staircase.width}</span>
+                      <input
+                        type="number"
+                        min={1.0}
+                        max={4.5}
+                        step={0.1}
+                        value={Number(selStaircase.width.toFixed(2))}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, {
+                            width: Math.max(1, Number(e.target.value)),
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.staircase.length}</span>
+                      <input
+                        type="number"
+                        min={2.2}
+                        max={10}
+                        step={0.2}
+                        value={Number(selStaircase.length.toFixed(2))}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, {
+                            length: Math.max(2.2, Number(e.target.value)),
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-zinc-400">{i18n.staircase.steps}</span>
+                      <input
+                        type="number"
+                        min={8}
+                        max={36}
+                        step={1}
+                        value={selStaircase.stepCount}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, {
+                            stepCount: Math.max(8, Math.min(36, Math.round(Number(e.target.value)))),
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded bg-zinc-100 dark:bg-[#14141A] border border-zinc-200 dark:border-zinc-700"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span>{i18n.staircase.rotation}</span>
+                      <span className="font-mono text-emerald-500 tabular-nums">{rotDeg}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={359}
+                      step={15}
+                      value={rotDeg}
+                      onChange={(e) =>
+                        updateStaircase(selStaircase.id, {
+                          rotationY: (Number(e.target.value) * Math.PI) / 180,
+                        })
+                      }
+                      className="w-full accent-emerald-500"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selStaircase.handrails}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, { handrails: e.target.checked })
+                        }
+                        className="accent-emerald-500"
+                      />
+                      {i18n.staircase.handrails}
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selStaircase.fireRated}
+                        onChange={(e) =>
+                          updateStaircase(selStaircase.id, { fireRated: e.target.checked })
+                        }
+                        className="accent-emerald-500"
+                      />
+                      {i18n.staircase.fireRated}
+                    </label>
+                  </div>
+                </fieldset>
+              </div>
+            );
+          })()}
+
           {/* Default Floor Designer when nothing selected */}
-          {!selRoom && !selWall && !selOpening && !selAsset && !selCamera && !selFlow && selFloor && (
+          {!selRoom && !selWall && !selOpening && !selAsset && !selCamera && !selFlow && !selStaircase && selFloor && (
             <div className="space-y-3">
               <div className="pb-2 border-b border-zinc-200 dark:border-zinc-800 flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
@@ -3044,13 +3412,23 @@ export const RightInspector: React.FC = () => {
                         : 'border-slate-200 dark:border-zinc-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div
+                      onClick={() => {
+                        if (fl.floorId !== activeFloorId) setActiveFloor(fl.floorId);
+                        selectEntity({ type: 'flow', id: fl.id });
+                      }}
+                      className="flex items-center justify-between gap-2 cursor-pointer"
+                    >
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: fl.color }} />
                         <span className="font-medium truncate">{fl.name}</span>
                       </div>
                       <button
-                        onClick={() => deleteFlowRoute(fl.id)}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteFlowRoute(fl.id);
+                        }}
                         className="text-slate-400 hover:text-red-500 cursor-pointer"
                         title="Delete Flow Route"
                       >
@@ -3062,6 +3440,7 @@ export const RightInspector: React.FC = () => {
                     </div>
                     <div className="grid grid-cols-3 gap-1">
                       <button
+                        type="button"
                         onClick={() => setActiveFlowInfoId(fl.id)}
                         className="py-1 rounded-lg text-[10.5px] font-semibold bg-violet-600 hover:bg-violet-500 text-white flex items-center justify-center gap-1 cursor-pointer"
                         title="View Ordered Room Numbers & Areas"
@@ -3069,6 +3448,7 @@ export const RightInspector: React.FC = () => {
                         <Info className="w-3 h-3" /> Info
                       </button>
                       <button
+                        type="button"
                         onClick={() => isolateFlow(fl.id)}
                         className={`py-1 rounded-lg text-[10.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer ${
                           isIso
@@ -3079,6 +3459,7 @@ export const RightInspector: React.FC = () => {
                         <Focus className="w-3 h-3" /> {isIso ? 'Isolated' : 'Isolate'}
                       </button>
                       <button
+                        type="button"
                         onClick={() => toggleFlowVisibility(fl.id)}
                         className={`py-1 rounded-lg text-[10.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer ${
                           isHidden
@@ -3091,11 +3472,15 @@ export const RightInspector: React.FC = () => {
                       </button>
                     </div>
                     <button
+                      type="button"
                       onClick={() => {
-                        setEditingFlowId(editingFlowId === fl.id ? null : fl.id);
-                        setViewMode('split');
+                        const nextId = editingFlowId === fl.id ? null : fl.id;
+                        if (nextId && useTwinStore.getState().firstPersonMode) {
+                          useTwinStore.getState().setFirstPersonMode(false);
+                        }
+                        setEditingFlowId(nextId);
                       }}
-                      className={`w-full py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                      className={`w-full py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
                         editingFlowId === fl.id
                           ? 'bg-amber-500 text-zinc-950'
                           : 'bg-zinc-100 dark:bg-[#1C1C26] hover:bg-violet-600 hover:text-white'

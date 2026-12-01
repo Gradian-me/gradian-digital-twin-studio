@@ -89,6 +89,8 @@ export const GmpOperationsModal: React.FC = () => {
     focusedLineId,
     focusedSopId,
     focusedWikiId,
+    focusedWorkOrderId,
+    focusedWorkOrderSubTab,
     closeGmpModal,
     setGmpTab,
     complianceByAssetId,
@@ -242,16 +244,37 @@ export const GmpOperationsModal: React.FC = () => {
   // Sync focus when modal opens with targeted IDs
   React.useEffect(() => {
     if (!showGmpModal) return;
-    if (focusedAssetId) setSelectedAssetId(focusedAssetId);
+    if (focusedAssetId) {
+      setSelectedAssetId(focusedAssetId);
+      setNewWo((prev) => ({ ...prev, targetId: focusedAssetId }));
+    }
     if (focusedLineId) setSelectedLineId(focusedLineId);
     if (focusedSopId) setSelectedSopId(focusedSopId);
     if (focusedWikiId) setSelectedWikiId(focusedWikiId);
+    if (focusedWorkOrderSubTab) {
+      setWoSubTab(focusedWorkOrderSubTab);
+    } else if (focusedWorkOrderId) {
+      setWoSubTab('inbox');
+      setWoStatusFilter('all');
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`gmp-wo-card-${focusedWorkOrderId}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
     if (focusedAssetId || focusedLineId || focusedSopId || focusedWikiId) {
       setMobilePane('detail');
     } else {
       setMobilePane('list');
     }
-  }, [showGmpModal, focusedAssetId, focusedLineId, focusedSopId, focusedWikiId]);
+  }, [
+    showGmpModal,
+    focusedAssetId,
+    focusedLineId,
+    focusedSopId,
+    focusedWikiId,
+    focusedWorkOrderId,
+    focusedWorkOrderSubTab,
+  ]);
 
   React.useEffect(() => {
     setMobilePane('list');
@@ -1743,15 +1766,20 @@ export const GmpOperationsModal: React.FC = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   {workOrders
                     .filter((w) => woStatusFilter === 'all' || w.status === woStatusFilter)
-                    .map((wo) => (
+                    .map((wo) => {
+                      const isFocusedWo = focusedWorkOrderId === wo.id;
+                      return (
                       <div
+                        id={`gmp-wo-card-${wo.id}`}
                         key={wo.id}
-                        className={`rounded-2xl border p-4 flex flex-col gap-2.5 ${
-                          wo.status === 'overdue'
-                            ? 'bg-rose-500/10 border-rose-500/50'
-                            : isDark
-                              ? 'bg-[#17171F] border-zinc-800'
-                              : 'bg-white border-slate-200'
+                        className={`rounded-2xl border p-4 flex flex-col gap-2.5 transition ${
+                          isFocusedWo
+                            ? 'ring-2 ring-violet-500 border-violet-500 bg-violet-500/10'
+                            : wo.status === 'overdue'
+                              ? 'bg-rose-500/10 border-rose-500/50'
+                              : isDark
+                                ? 'bg-[#17171F] border-zinc-800'
+                                : 'bg-white border-slate-200'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -1889,7 +1917,8 @@ export const GmpOperationsModal: React.FC = () => {
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                 </div>
               )}
 

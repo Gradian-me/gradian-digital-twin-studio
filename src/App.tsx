@@ -41,6 +41,8 @@ import { EntityInfoModal } from './components/EntityInfoModal';
 import { RiskFmeaModal } from './components/RiskFmeaCenter';
 import { AssetCompliancePdfModal } from './components/AssetCompliancePdfModal';
 import { FiveDCostPanel } from './components/FiveDCostPanel';
+import { CadShortcutsModal } from './components/CadShortcutsModal';
+import { RoomDimensionsModal } from './components/RoomDimensionsModal';
 import { useTelemetryStore } from './store/useTelemetryStore';
 import { useGmpStore } from './store/useGmpStore';
 import { useRiskIncidentStore } from './store/useRiskIncidentStore';
@@ -316,8 +318,16 @@ const WorkspaceShell: React.FC = () => {
         return;
       }
 
-      // Skip single-key tool shortcuts while walking in First-Person mode
-      if (state.firstPersonMode) return;
+      // Toggle CAD Keyboard Shortcuts Cheat Sheet with '?' (Shift + '/')
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        state.setShowShortcutsModal(!state.showShortcutsModal);
+        return;
+      }
+
+      // Skip single-key tool shortcuts while walking in First-Person mode or while overlay modals are open
+      if (state.firstPersonMode || state.showShortcutsModal || state.pendingRoomImport) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       switch (e.key.toLowerCase()) {
         case 'v':
@@ -336,6 +346,9 @@ const WorkspaceShell: React.FC = () => {
         case 'n':
           state.setActiveTool('place-window');
           break;
+        case 't':
+          state.setActiveTool('place-staircase');
+          break;
         case 'e':
           state.setActiveTool('place-object');
           state.setLeftTab('objects');
@@ -353,6 +366,33 @@ const WorkspaceShell: React.FC = () => {
           break;
         case 'm':
           state.setActiveTool('measure');
+          break;
+        case 'g':
+          state.setActiveTool('select');
+          state.setTransformMode('translate');
+          break;
+        case 'q':
+          state.setActiveTool('select');
+          state.setTransformMode('rotate');
+          break;
+        case 's':
+          state.setActiveTool('select');
+          state.setTransformMode('scale');
+          break;
+        case 'x':
+          state.updateSnap({ enabled: !state.snap.enabled });
+          break;
+        case '1':
+          state.setViewMode('2d');
+          break;
+        case '2':
+          state.setViewMode('3d-perspective');
+          break;
+        case '3':
+          state.setViewMode('3d-ortho');
+          break;
+        case '4':
+          state.setViewMode('split');
           break;
         case 'h':
           state.setScreen('hub');
@@ -512,6 +552,8 @@ const WorkspaceShell: React.FC = () => {
           </div>
 
           <FiveDCostPanel />
+          <CadShortcutsModal />
+          <RoomDimensionsModal />
           <ExportSnapshotsModal />
           <XRViewerModal />
           <OnboardingChecklist />

@@ -30,6 +30,8 @@ import type {
   SnapConfig,
   SpaceTypeTemplate,
   SpatialAsset,
+  Staircase,
+  StaircaseStyle,
   ToolMode,
   TopologyMapState,
   TransformMode,
@@ -40,6 +42,7 @@ import type {
   WallPresetId,
   WorkspaceMode,
 } from '../types/twin';
+import { buildFloorNavMesh, snapStaircaseToNavMesh } from '../engine/navMesh';
 import { getEffectiveRoomHvac } from '../utils/hvac';
 import { SMART_ROOM_TEMPLATES } from '../data/smartRoomTemplates';
 import { clampOpeningToWall } from '../utils/openingPlacement';
@@ -68,6 +71,7 @@ export type SelectedEntity =
   | { type: 'room'; id: string }
   | { type: 'wall'; id: string }
   | { type: 'opening'; id: string }
+  | { type: 'staircase'; id: string }
   | { type: 'asset'; id: string }
   | { type: 'camera'; id: string }
   | { type: 'flow'; id: string }
@@ -289,7 +293,13 @@ export function migrateSceneIntegrity(rawScene: DigitalTwinScene): DigitalTwinSc
   scene.assets = scene.assets.map((a) => enrichAssetHistory(a));
   scene.openings = ensureDoorsForAllRooms(scene.rooms, scene.walls, scene.openings);
 
-  // 5. Ensure multi-floor flows are seeded on the CinnaGen campus sample
+  // 5. Ensure multi-floor flows & vertical staircases are seeded on the CinnaGen campus sample
+  if (!Array.isArray(scene.staircases)) {
+    scene.staircases = [];
+  }
+  if (freshDemo && freshDemo.staircases && scene.staircases.length === 0) {
+    scene.staircases = structuredClone(freshDemo.staircases);
+  }
   if (freshDemo && scene.flows.length < freshDemo.flows.length) {
     const existingIds = new Set(scene.flows.map((f) => f.id));
     for (const flw of freshDemo.flows) {
@@ -419,6 +429,10 @@ interface TwinState {
   selectedObjectTemplateId: string;
   selectedWallPresetId: WallPresetId;
   selectedOpeningSubtype: OpeningSubtype;
+  selectedStaircaseStyle: StaircaseStyle;
+  selectedStaircaseTargetFloorId: string | null;
+  selectedStaircaseWidth: number;
+  selectedStaircaseLength: number;
   selectedMaterialId: string;
   selectedFlowType: FlowType;
   sectionCutEnabled: boolean;
@@ -464,6 +478,13 @@ interface TwinState {
   showNetworkRackModal: boolean;
   activeRackAssetId: string | null;
   showSaveValidationModal: boolean;
+  showShortcutsModal: boolean;
+  pendingRoomImport: {
+    kind: 'space-type' | 'smart-room';
+    templateId: string;
+    dropX?: number;
+    dropZ?: number;
+  } | null;
   autoSaveEnabled: boolean;
   autoSaveSecondsLeft: number;
   showAuditTrailModal: boolean;
@@ -645,6 +666,14 @@ interface TwinState {
   openRackDesigner: (assetId?: string | null) => void;
   closeRackDesigner: () => void;
   setShowSaveValidationModal: (open: boolean) => void;
+  setShowShortcutsModal: (open: boolean) => void;
+  openRoomDimensionsModal: (payload: {
+    kind: 'space-type' | 'smart-room';
+    templateId: string;
+    dropX?: number;
+    dropZ?: number;
+  }) => void;
+  closeRoomDimensionsModal: () => void;
   setAutoSaveEnabled: (enabled: boolean) => void;
   setAutoSaveSecondsLeft: (seconds: number) => void;
   setShowAuditTrailModal: (open: boolean) => void;
@@ -694,9 +723,22 @@ interface TwinState {
   deleteSelected: () => void;
   duplicateSelected: () => void;
 
-  addRoom: (x: number, z: number, width: number, depth: number, spaceTypeId?: string, customName?: string) => Room;
+  addRoom: (
+    x: number,
+    z: number,
+    width: number,
+    depth: number,
+    spaceTypeId?: string,
+    customName?: string,
+    opts?: { height?: number; autoPlace?: boolean }
+  ) => Room;
   addPolygonRoom: (polygon: PolygonPoint[], customName: string, spaceTypeId?: string) => Room;
-  addSmartRoomFromTemplate: (templateId: string, dropX?: number, dropZ?: number) => Room | null;
+  addSmartRoomFromTemplate: (
+    templateId: string,
+    dropX?: number,
+    dropZ?: number,
+    overrides?: { width?: number; depth?: number; height?: number; name?: string }
+  ) => Room | null;
   updateRoom: (id: string, patch: Partial<Room>) => void;
   updateRoomHvac: (roomId: string, patch: Partial<RoomHvacConfig>) => void;
   updateRoomLighting: (roomId: string, lighting: RoomLightingConfig) => void;
@@ -711,6 +753,18 @@ interface TwinState {
 
   addOpeningOnWall: (wallId: string, offsetRatio: number, subtype?: OpeningSubtype) => Opening | null;
   updateOpening: (id: string, patch: Partial<Opening>) => void;
+
+  setSelectedStaircaseStyle: (style: StaircaseStyle) => void;
+  setSelectedStaircaseTargetFloorId: (floorId: string | null) => void;
+  setSelectedStaircaseDimensions: (dims: { width?: number; length?: number }) => void;
+  addStaircase: (
+    x: number,
+    z: number,
+    opts?: Partial<Pick<Staircase, 'fromFloorId' | 'toFloorId' | 'width' | 'length' | 'rotationY' | 'style' | 'stepCount' | 'handrails' | 'fireRated' | 'name'>>
+  ) => Staircase | null;
+  updateStaircase: (id: string, patch: Partial<Staircase>) => void;
+  reSnapStaircaseToNavMesh: (id: string) => void;
+  deleteStaircase: (id: string) => void;
 
   addAsset: (templateId: string, x: number, z: number, opts?: Partial<SpatialAsset>) => SpatialAsset;
   updateAsset: (id: string, patch: Partial<SpatialAsset>, recordHistory?: boolean) => void;
@@ -749,7 +803,7 @@ interface TwinState {
   addLayer: (name: string, group: LayerDef['group'], color: string) => void;
 
   addFlowRoute: (flow: Omit<FlowRoute, 'id'>) => FlowRoute;
-  updateFlowRoute: (id: string, patch: Partial<FlowRoute>) => void;
+  updateFlowRoute: (id: string, patch: Partial<FlowRoute>, recordHistory?: boolean) => void;
   deleteFlowRoute: (id: string) => void;
 
   // Data Center & IT Network Architecture CRUD
@@ -933,6 +987,10 @@ export const useTwinStore = create<TwinState>((set, get) => {
     selectedObjectTemplateId: 'eq-bioreactor-ss',
     selectedWallPresetId: 'cleanroom-panel',
     selectedOpeningSubtype: 'cleanroom-door',
+    selectedStaircaseStyle: 'straight',
+    selectedStaircaseTargetFloorId: null,
+    selectedStaircaseWidth: 1.55,
+    selectedStaircaseLength: 4.4,
     selectedMaterialId: 'mat-epoxy-clean-blue',
     selectedFlowType: 'personnel',
     sectionCutEnabled: false,
@@ -979,6 +1037,8 @@ export const useTwinStore = create<TwinState>((set, get) => {
     activeNetworkTrace: null,
     qrHighlight: null,
     showSaveValidationModal: false,
+    showShortcutsModal: false,
+    pendingRoomImport: null,
     autoSaveEnabled: (() => {
       try {
         return localStorage.getItem('gradian_autosave_v1') === 'true';
@@ -1543,7 +1603,33 @@ export const useTwinStore = create<TwinState>((set, get) => {
         62
       );
     },
-    setEditingFlowId: (editingFlowId) => set({ editingFlowId }),
+    setEditingFlowId: (editingFlowId) => {
+      if (!editingFlowId) {
+        set({ editingFlowId: null });
+        return;
+      }
+      const st = get();
+      const targetFlow = st.scene.flows.find((f) => f.id === editingFlowId);
+      const canEdit = canCurrentUserEditSpatial();
+      set({
+        editingFlowId,
+        workspaceMode: canEdit ? 'design' : st.workspaceMode,
+        activeTool: 'select',
+        showFlows: true,
+        hiddenFlowIds: st.hiddenFlowIds.filter((id) => id !== editingFlowId),
+        activeFloorId: targetFlow ? targetFlow.floorId : st.activeFloorId,
+        selected: targetFlow ? [{ type: 'flow', id: targetFlow.id }] : st.selected,
+        toast: targetFlow
+          ? {
+              id: `t-${Date.now()}`,
+              message: canEdit
+                ? `Editing "${targetFlow.name}" — drag circular nodes or click + midpoints to reshape.`
+                : 'ACL Read-Only — switch to an editing role to drag flow nodes.',
+              tone: canEdit ? 'info' : 'warning',
+            }
+          : st.toast,
+      });
+    },
     setUnitSystem: (unitSystem) =>
       commit(
         (draft) => {
@@ -1586,6 +1672,9 @@ export const useTwinStore = create<TwinState>((set, get) => {
     setShowXRModal: (showXRModal) => set({ showXRModal }),
     setShowOnboarding: (showOnboarding) => set({ showOnboarding }),
     setShowAIPlannerModal: (showAIPlannerModal) => set({ showAIPlannerModal }),
+    setShowShortcutsModal: (showShortcutsModal) => set({ showShortcutsModal }),
+    openRoomDimensionsModal: (pendingRoomImport) => set({ pendingRoomImport }),
+    closeRoomDimensionsModal: () => set({ pendingRoomImport: null }),
     setShowCadOcrModal: (showCadOcrModal) =>
       set((state) => ({
         showCadOcrModal,
@@ -2711,6 +2800,8 @@ export const useTwinStore = create<TwinState>((set, get) => {
             draft.openings = draft.openings.filter((o) => o.wallId !== item.id);
           } else if (item.type === 'opening') {
             draft.openings = draft.openings.filter((o) => o.id !== item.id);
+          } else if (item.type === 'staircase') {
+            draft.staircases = (draft.staircases ?? []).filter((st) => st.id !== item.id);
           } else if (item.type === 'camera') {
             draft.cameras = draft.cameras.filter((c) => c.id !== item.id);
           } else if (item.type === 'flow') {
@@ -2766,7 +2857,7 @@ export const useTwinStore = create<TwinState>((set, get) => {
       if (newSelection.length > 0) set({ selected: newSelection });
     },
 
-    addRoom: (x, z, width, depth, spaceTypeId, customName) => {
+    addRoom: (x, z, width, depth, spaceTypeId, customName, opts) => {
       const { activeFloorId, selectedSpaceTypeId, scene } = get();
       const allSpaceTypes = [...SPACE_TYPE_LIBRARY, ...scene.customSpaceTypes];
       const tpl =
@@ -2785,19 +2876,52 @@ export const useTwinStore = create<TwinState>((set, get) => {
         code = `${flPrefix}-${seq}`;
       }
 
+      const finalWidth = Math.max(1.5, Number(width.toFixed(2)));
+      const finalDepth = Math.max(1.5, Number(depth.toFixed(2)));
+      const finalHeight = Math.max(2.2, Number((opts?.height ?? tpl.defaultHeight).toFixed(2)));
+
+      let placeX = x;
+      let placeZ = z;
+      if (opts?.autoPlace && fl) {
+        const flRooms = scene.rooms.filter((r) => r.floorId === fl.id);
+        let placed = false;
+        outer: for (let tz = 1; tz <= Math.max(2, fl.depth - finalDepth + 2); tz += 1.5) {
+          for (let tx = 1; tx <= Math.max(2, fl.width - finalWidth + 2); tx += 1.5) {
+            const overlaps = flRooms.some(
+              (r) =>
+                tx < r.x + r.width + 0.25 &&
+                tx + finalWidth + 0.25 > r.x &&
+                tz < r.z + r.depth + 0.25 &&
+                tz + finalDepth + 0.25 > r.z
+            );
+            if (!overlaps) {
+              placeX = tx;
+              placeZ = tz;
+              placed = true;
+              break outer;
+            }
+          }
+        }
+        if (!placed) {
+          const maxRight = flRooms.reduce((m, r) => Math.max(m, r.x + r.width), 0);
+          placeX = maxRight + 1.0;
+          placeZ = 1.0;
+        }
+      }
+
       const newRoom: Room = {
         id,
         floorId: activeFloorId,
         departmentId: scene.hierarchy.find((h) => h.level === 'department')?.id ?? 'dept-1',
-        name: customName || `${tpl.name} ${roomCount}`,
+        name: customName?.trim() || `${tpl.name} ${roomCount + 1}`,
         code,
         spaceTypeId: tpl.id,
         category: tpl.category,
-        x: Number(x.toFixed(2)),
-        z: Number(z.toFixed(2)),
-        width: Math.max(2, Number(width.toFixed(2))),
-        depth: Math.max(2, Number(depth.toFixed(2))),
-        height: tpl.defaultHeight,
+        x: Number(placeX.toFixed(2)),
+        z: Number(placeZ.toFixed(2)),
+        width: finalWidth,
+        depth: finalDepth,
+        height: finalHeight,
         color: tpl.color,
         floorMaterialId: tpl.defaultFloorMaterialId,
         wallMaterialId: tpl.defaultWallMaterialId,
@@ -2952,12 +3076,17 @@ export const useTwinStore = create<TwinState>((set, get) => {
       return detected;
     },
 
-    addSmartRoomFromTemplate: (templateId, dropX, dropZ) => {
+    addSmartRoomFromTemplate: (templateId, dropX, dropZ, overrides) => {
       const tpl = SMART_ROOM_TEMPLATES.find((t) => t.id === templateId);
       if (!tpl) return null;
       const { activeFloorId, scene } = get();
       const fl = scene.floors.find((f) => f.id === activeFloorId) ?? scene.floors[0];
       if (!fl) return null;
+
+      const finalWidth = Math.max(2, Number((overrides?.width ?? tpl.width).toFixed(2)));
+      const finalDepth = Math.max(2, Number((overrides?.depth ?? tpl.depth).toFixed(2)));
+      const finalHeight = Math.max(2.2, Number((overrides?.height ?? tpl.height).toFixed(2)));
+      const finalName = overrides?.name?.trim() || tpl.name;
 
       // Determine non-overlapping placement if dropX/dropZ omitted
       const flRooms = scene.rooms.filter((r) => r.floorId === fl.id);
@@ -2965,14 +3094,14 @@ export const useTwinStore = create<TwinState>((set, get) => {
       let z = dropZ ?? 1.5;
       if (dropX === undefined || dropZ === undefined) {
         let placed = false;
-        outer: for (let tz = 1; tz <= Math.max(2, fl.depth - tpl.depth + 2); tz += 1.5) {
-          for (let tx = 1; tx <= Math.max(2, fl.width - tpl.width + 2); tx += 1.5) {
+        outer: for (let tz = 1; tz <= Math.max(2, fl.depth - finalDepth + 2); tz += 1.5) {
+          for (let tx = 1; tx <= Math.max(2, fl.width - finalWidth + 2); tx += 1.5) {
             const overlaps = flRooms.some(
               (r) =>
                 tx < r.x + r.width + 0.25 &&
-                tx + tpl.width + 0.25 > r.x &&
+                tx + finalWidth + 0.25 > r.x &&
                 tz < r.z + r.depth + 0.25 &&
-                tz + tpl.depth + 0.25 > r.z
+                tz + finalDepth + 0.25 > r.z
             );
             if (!overlaps) {
               x = tx;
@@ -2988,8 +3117,8 @@ export const useTwinStore = create<TwinState>((set, get) => {
           z = 1.0;
         }
       } else {
-        x = Math.max(0.2, Number((dropX - tpl.width / 2).toFixed(2)));
-        z = Math.max(0.2, Number((dropZ - tpl.depth / 2).toFixed(2)));
+        x = Math.max(0.2, Number((dropX - finalWidth / 2).toFixed(2)));
+        z = Math.max(0.2, Number((dropZ - finalDepth / 2).toFixed(2)));
       }
 
       const id = `rm-srt-${Date.now()}`;
@@ -3033,15 +3162,15 @@ export const useTwinStore = create<TwinState>((set, get) => {
         id,
         floorId: fl.id,
         departmentId: scene.hierarchy.find((h) => h.level === 'department')?.id ?? 'dept-1',
-        name: tpl.name,
+        name: finalName,
         code,
         spaceTypeId: tpl.spaceTypeId,
         category: tpl.category,
         x: Number(x.toFixed(2)),
         z: Number(z.toFixed(2)),
-        width: tpl.width,
-        depth: tpl.depth,
-        height: tpl.height,
+        width: finalWidth,
+        depth: finalDepth,
+        height: finalHeight,
         color: tpl.roomColor,
         floorMaterialId: tpl.floorMaterialId,
         wallMaterialId: tpl.wallMaterialId,
@@ -3525,6 +3654,160 @@ export const useTwinStore = create<TwinState>((set, get) => {
       );
     },
 
+    setSelectedStaircaseStyle: (style) => set({ selectedStaircaseStyle: style }),
+    setSelectedStaircaseTargetFloorId: (floorId) => set({ selectedStaircaseTargetFloorId: floorId }),
+    setSelectedStaircaseDimensions: (dims) =>
+      set((s) => ({
+        selectedStaircaseWidth:
+          dims.width !== undefined ? Math.max(0.9, Math.min(4.0, dims.width)) : s.selectedStaircaseWidth,
+        selectedStaircaseLength:
+          dims.length !== undefined ? Math.max(2.2, Math.min(9.0, dims.length)) : s.selectedStaircaseLength,
+      })),
+
+    addStaircase: (x, z, opts) => {
+      const state = get();
+      const { scene, activeFloorId, snap } = state;
+      const curFl = scene.floors.find((f) => f.id === (opts?.fromFloorId ?? activeFloorId));
+      if (!curFl) return null;
+
+      const bldgFloors = scene.floors
+        .filter((f) => f.buildingId === curFl.buildingId)
+        .sort((a, b) => a.levelIndex - b.levelIndex);
+      const curIdx = bldgFloors.findIndex((f) => f.id === curFl.id);
+      const preferredTargetId = opts?.toFloorId ?? state.selectedStaircaseTargetFloorId;
+      let otherFl =
+        (preferredTargetId && preferredTargetId !== curFl.id
+          ? bldgFloors.find((f) => f.id === preferredTargetId)
+          : undefined) ??
+        bldgFloors[curIdx + 1] ??
+        bldgFloors[curIdx - 1];
+
+      if (!otherFl) {
+        get().showToast('Add another floor to this building first before placing a staircase.', 'warning');
+        return null;
+      }
+
+      // Normalize so fromFloorId is always the lower floor and toFloorId is the upper floor
+      const lowerFl = curFl.elevation <= otherFl.elevation ? curFl : otherFl;
+      const upperFl = curFl.elevation <= otherFl.elevation ? otherFl : curFl;
+
+      const sx = snapValue(x, snap.gridSize, snap.enabled && snap.snapToGrid);
+      const sz = snapValue(z, snap.gridSize, snap.enabled && snap.snapToGrid);
+      const clampedX = Number(Math.max(1.2, Math.min(lowerFl.width - 1.2, sx)).toFixed(2));
+      const clampedZ = Number(Math.max(1.2, Math.min(lowerFl.depth - 1.2, sz)).toFixed(2));
+
+      const style = opts?.style ?? state.selectedStaircaseStyle;
+      const width = opts?.width ?? state.selectedStaircaseWidth;
+      const length = opts?.length ?? state.selectedStaircaseLength;
+      const rotationY = opts?.rotationY ?? Math.PI / 2;
+      const elevDelta = Math.max(2.4, Math.abs(upperFl.elevation - lowerFl.elevation));
+      const stepCount = opts?.stepCount ?? Math.max(12, Math.round(elevDelta / 0.19));
+
+      // Compute floor NavMeshes and snap both landings automatically
+      const existingStairs = scene.staircases ?? [];
+      const fromNm = buildFloorNavMesh(lowerFl, scene.walls, scene.openings, scene.assets, 0.35, 0.24, existingStairs);
+      const toNm = buildFloorNavMesh(upperFl, scene.walls, scene.openings, scene.assets, 0.35, 0.24, existingStairs);
+      const snapped = snapStaircaseToNavMesh(
+        { x: clampedX, z: clampedZ, width, length, rotationY, style },
+        fromNm,
+        toNm
+      );
+
+      const nextNum = existingStairs.length + 1;
+      const code = `ST-${nextNum}`;
+      const stair: Staircase = {
+        id: `st-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+        code,
+        name: opts?.name ?? `Staircase ${code} (${lowerFl.code} ↔ ${upperFl.code})`,
+        buildingId: lowerFl.buildingId,
+        fromFloorId: lowerFl.id,
+        toFloorId: upperFl.id,
+        x: clampedX,
+        z: clampedZ,
+        width,
+        length,
+        rotationY,
+        style,
+        stepCount,
+        handrails: opts?.handrails ?? true,
+        fireRated: opts?.fireRated ?? style === 'cleanroom-core',
+        bottomLanding: snapped.bottomLanding,
+        topLanding: snapped.topLanding,
+        navMeshSnapped: snapped.navMeshSnapped,
+        layerId: 'layer-walls',
+      };
+
+      commit(
+        (draft) => {
+          if (!Array.isArray(draft.staircases)) draft.staircases = [];
+          draft.staircases.push(stair);
+          return draft;
+        },
+        `Placed ${stair.code} (${lowerFl.code} ↔ ${upperFl.code}) · NavMesh ${stair.navMeshSnapped ? 'Snapped' : 'Linked'}`,
+        {
+          category: 'floor-building',
+          action: 'Placed Staircase',
+          entityType: 'staircase',
+          entityId: stair.id,
+          entityName: stair.name,
+          summary: `Connected ${lowerFl.code} ↔ ${upperFl.code} with ${stair.style} staircase`,
+        }
+      );
+      set({ selected: [{ type: 'staircase', id: stair.id }] });
+      return stair;
+    },
+
+    updateStaircase: (id, patch) => {
+      commit((draft) => {
+        if (!Array.isArray(draft.staircases)) draft.staircases = [];
+        const st = draft.staircases.find((item) => item.id === id);
+        if (!st) return draft;
+        Object.assign(st, patch);
+
+        // Keep fromFloorId as lower floor when connected floors change
+        const fA = draft.floors.find((f) => f.id === st.fromFloorId);
+        const fB = draft.floors.find((f) => f.id === st.toFloorId);
+        if (fA && fB && fA.elevation > fB.elevation) {
+          st.fromFloorId = fB.id;
+          st.toFloorId = fA.id;
+        }
+
+        const lowerFl = draft.floors.find((f) => f.id === st.fromFloorId);
+        const upperFl = draft.floors.find((f) => f.id === st.toFloorId);
+        if (lowerFl && upperFl) {
+          const others = draft.staircases.filter((s) => s.id !== id);
+          const fromNm = buildFloorNavMesh(lowerFl, draft.walls, draft.openings, draft.assets, 0.35, 0.24, others);
+          const toNm = buildFloorNavMesh(upperFl, draft.walls, draft.openings, draft.assets, 0.35, 0.24, others);
+          const snapped = snapStaircaseToNavMesh(st, fromNm, toNm);
+          st.bottomLanding = snapped.bottomLanding;
+          st.topLanding = snapped.topLanding;
+          st.navMeshSnapped = snapped.navMeshSnapped;
+        }
+        return draft;
+      });
+    },
+
+    reSnapStaircaseToNavMesh: (id) => {
+      const st = (get().scene.staircases ?? []).find((item) => item.id === id);
+      if (!st) return;
+      get().updateStaircase(id, {});
+      get().showToast(`Re-snapped ${st.code} landings to both floor NavMeshes`, 'success');
+    },
+
+    deleteStaircase: (id) => {
+      const target = (get().scene.staircases ?? []).find((s) => s.id === id);
+      commit(
+        (draft) => {
+          draft.staircases = (draft.staircases ?? []).filter((s) => s.id !== id);
+          return draft;
+        },
+        target ? `Deleted staircase ${target.code}` : 'Deleted staircase'
+      );
+      set((s) => ({
+        selected: s.selected.filter((item) => !(item.type === 'staircase' && item.id === id)),
+      }));
+    },
+
     addAsset: (templateId, rawX, rawZ, opts) => {
       const { activeFloorId, scene, snap } = get();
       const allObjs = [...OBJECT_LIBRARY, ...scene.customObjects];
@@ -3956,6 +4239,25 @@ export const useTwinStore = create<TwinState>((set, get) => {
         }
         return;
       }
+      if (entity.type === 'staircase') {
+        const st = (scene.staircases ?? []).find((x) => x.id === entity.id);
+        if (st) {
+          const fl = scene.floors.find((f) => f.id === st.fromFloorId);
+          const elev = fl?.elevation ?? 0;
+          set({
+            drillLevel: 'floor',
+            activeBuildingId: st.buildingId ?? activeBuildingId,
+            activeFloorId: st.fromFloorId,
+            showAllFloors: false,
+            firstPersonMode: false,
+            isolatedIds: [],
+            isolatedAssetType: null,
+            selected: [entity],
+          });
+          get().flyToCamera([st.x + 5.5, elev + 5.2, st.z + 5.5], [st.x, elev + 1.8, st.z], 45);
+        }
+        return;
+      }
       if (entity.type === 'camera') {
         const c = scene.cameras.find((x) => x.id === entity.id);
         if (c) {
@@ -4074,7 +4376,18 @@ export const useTwinStore = create<TwinState>((set, get) => {
       return created;
     },
 
-    updateFlowRoute: (id, patch) => {
+    updateFlowRoute: (id, patch, recordHistory = true) => {
+      if (!guardEditable()) return;
+      if (!recordHistory) {
+        set((state) => ({
+          scene: {
+            ...state.scene,
+            flows: state.scene.flows.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+          },
+          isDirty: true,
+        }));
+        return;
+      }
       const prevFlow = get().scene.flows.find((x) => x.id === id);
       commit(
         (draft) => {

@@ -63,6 +63,7 @@ import {
 import { useTwinStore, type RenderStyle } from '../store/useTwinStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { useGmpStore } from '../store/useGmpStore';
+import { AssetContextPopover } from './AssetContextPopover';
 import { useAclStore, computeEffectivePermissions, getActiveAclUser } from '../store/useAclStore';
 import { useMayaStore } from '../store/useMayaStore';
 import { useI18n } from '../store/useI18nStore';
@@ -89,12 +90,16 @@ import { findOpeningDropZone } from '../utils/openingPlacement';
 import { OpeningQuickBar } from './OpeningQuickBar';
 import { getProceduralMaterial } from '../engine/proceduralTextures';
 import { buildProceduralEquipmentGroup } from '../engine/equipmentBuilder';
+import { buildProceduralStaircaseGroup } from '../engine/staircaseBuilder';
 import {
   buildFloorNavMesh,
   buildNavMeshVisualGroup,
+  evaluateStaircaseElevationAtPoint,
   planGmpRoute,
+  planMultiFloorGmpRoute,
   type FloorNavMesh,
   type GmpRouteCheckpoint,
+  type MultiFloorRouteLeg,
   type NoGoZone,
   type PathRoutingAlgorithm,
 } from '../engine/navMesh';
@@ -134,7 +139,16 @@ import {
   type FiveDBudgetFilter,
   type FiveDMetricMode,
 } from '../utils/cost5d';
-import type { Building, Floor, MaterialDef, Opening, Room, SpatialAsset, Wall } from '../types/twin';
+import type {
+  Building,
+  Floor,
+  MaterialDef,
+  Opening,
+  Room,
+  SpatialAsset,
+  Staircase,
+  Wall,
+} from '../types/twin';
 
 const _projVec = new THREE.Vector3();
 const _projViewMat = new THREE.Matrix4();
@@ -1277,6 +1291,7 @@ export const Viewport3D: React.FC = () => {
   const focusEntity = useTwinStore((s) => s.focusEntity);
   const setViewMode = useTwinStore((s) => s.setViewMode);
   const wallChainAnchor = useTwinStore((s) => s.wallChainAnchor);
+  const editingFlowId = useTwinStore((s) => s.editingFlowId);
 
   const aclUsers = useAclStore((s) => s.users);
   const aclRoles = useAclStore((s) => s.roles);
@@ -1304,6 +1319,8 @@ export const Viewport3D: React.FC = () => {
   const clearLineHighlight = useGmpStore((s) => s.clearLineHighlight);
   const openGmpModal = useGmpStore((s) => s.openGmpModal);
   const openResourceSchedulingModal = useGmpStore((s) => s.openResourceSchedulingModal);
+  const gmpWorkOrders = useGmpStore((s) => s.workOrders);
+  const gmpComplianceByAssetId = useGmpStore((s) => s.complianceByAssetId);
   const riskIncidents = useRiskIncidentStore((s) => s.incidents);
   const openRiskModal = useRiskIncidentStore((s) => s.openRiskModal);
 
@@ -1315,6 +1332,8 @@ export const Viewport3D: React.FC = () => {
     setActiveDockSubject((prev) => (prev === subject ? null : subject));
   };
   const [inspectedPinKey, setInspectedPinKey] = useState<string | null>(null);
+  const [contextAssetId, setContextAssetId] = useState<string | null>(null);
+  const assetPopoverDomRef = useRef<HTMLDivElement | null>(null);
   const [spotlightRoomId, setSpotlightRoomId] = useState<string | null>(null);
   const [fpState, setFpState] = useState<{ x: number; z: number; jumpHeight: number; walkablePct: number }>({
     x: 10,
@@ -1514,7 +1533,7 @@ export const Viewport3D: React.FC = () => {
   const lastCamProjRef = useRef<Float32Array>(new Float32Array(16));
 
   type WalkInteractable = {
-    kind: 'door' | 'light' | 'equipment' | 'gown';
+    kind: 'door' | 'light' | 'equipment' | 'gown' | 'staircase';
     id: string;
     code: string;
     title: string;
@@ -1527,6 +1546,13 @@ export const Viewport3D: React.FC = () => {
     switchId?: string;
     switchLabel?: string;
     isOnOrOpen?: boolean;
+    staircase?: Staircase;
+    targetFloorId?: string;
+    targetFloorCode?: string;
+    entryPt?: { x: number; z: number };
+    exitPt?: { x: number; z: number };
+    fromElev?: number;
+    toElev?: number;
   };
 
   type AnimatedDoorRig = {
@@ -1675,6 +1701,9 @@ export const Viewport3D: React.FC = () => {
       eng.pathFinderWaypoints = [];
       eng.teleportQueue = [];
       eng.teleportTarget = null;
+      eng.pendingMultiFloorLegs = [];
+      eng.activeStairClimb = null;
+      eng.fpStairElevOffset = 0;
       eng.autoNavCheckpoints = [];
       eng.autoNavPendingDoorId = null;
       eng.autoNavPauseUntil = 0;
@@ -1691,7 +1720,7 @@ export const Viewport3D: React.FC = () => {
 
   const setPathFinderRoute = useCallback(
     (
-      dest: { label: string; code: string; x: number; z: number; roomId?: string },
+      dest: { label: string; code: string; x: number; z: number; roomId?: string; floorId?: string },
       autoWalk: boolean
     ) => {
       const eng = engineRef.current;
@@ -1702,6 +1731,137 @@ export const Viewport3D: React.FC = () => {
       const floorRooms = st.scene.rooms.filter((r) => r.floorId === st.activeFloorId);
       const algo = pathAlgorithmRef.current;
       const zones = noGoZonesRef.current;
+      const targetFloorId = dest.floorId ?? st.activeFloorId;
+
+      // Multi-floor Go-To routing via building staircases & NavMeshes
+      if (targetFloorId !== st.activeFloorId) {
+        const multiPlan = planMultiFloorGmpRoute(
+          st.scene,
+          st.activeFloorId,
+          eng.fpPosX,
+          eng.fpPosZ,
+          targetFloorId,
+          dest.x,
+          dest.z,
+          {
+            algorithm: algo,
+            noGoZones: zones,
+            isGowned: useMayaStore.getState().isGowned,
+            activeFloorNavMesh: eng.navMesh,
+          }
+        );
+
+        if (multiPlan.legs.length === 0) {
+          st.showToast(
+            'No staircase connects these floors — place a Staircase tool connector first.',
+            'warning'
+          );
+          return;
+        }
+
+        const firstLeg = multiPlan.legs[0];
+        const remainingLegs = multiPlan.legs.slice(1);
+        const firstPts = firstLeg.kind === 'walk' ? firstLeg.plan.points : [];
+        const firstCheckpoints = firstLeg.kind === 'walk' ? firstLeg.plan.checkpoints : [];
+        const targetFl = st.scene.floors.find((f) => f.id === targetFloorId);
+
+        eng.pathFinderDest = {
+          label: dest.label,
+          code: dest.code,
+          x: dest.x,
+          z: dest.z,
+          roomId: dest.roomId,
+          floorId: targetFloorId,
+        };
+        eng.pendingMultiFloorLegs = autoWalk ? remainingLegs : [];
+        eng.activeStairClimb = null;
+        eng.pathFinderWaypoints = firstPts;
+        eng.autoNavCheckpoints = autoWalk ? [...firstCheckpoints] : [];
+        eng.autoNavPendingDoorId = null;
+        eng.autoNavPauseUntil = 0;
+        eng.autoNavStatus = autoWalk
+          ? `${multiPlan.summary} → ${targetFl?.code ?? ''}`
+          : multiPlan.summary;
+
+        eng.pathFinderRig = populatePathFinderVisual(
+          eng.pathFinderGroup,
+          firstPts,
+          flElev,
+          disposeObject3D,
+          algo,
+          firstCheckpoints
+        );
+        eng.lastPathRerouteAt = performance.now();
+
+        if (autoWalk) {
+          if (firstLeg.kind === 'walk' && firstPts.length >= 2) {
+            eng.teleportQueue = firstPts.slice(1);
+            eng.teleportTarget = eng.teleportQueue.shift() ?? firstPts[firstPts.length - 1];
+            const legEnd = firstPts[firstPts.length - 1];
+            eng.teleportRing.visible = true;
+            eng.teleportRing.position.set(legEnd.x, flElev + 0.055, legEnd.z);
+          } else if (firstLeg.kind === 'staircase') {
+            eng.activeStairClimb = {
+              staircase: firstLeg.staircase,
+              fromFloorId: firstLeg.fromFloorId,
+              toFloorId: firstLeg.toFloorId,
+              entryPt: firstLeg.entryPt,
+              exitPt: firstLeg.exitPt,
+              fromElevation: firstLeg.fromElevation,
+              toElevation: firstLeg.toElevation,
+              progress: 0,
+              durationSec: 2.1,
+            };
+          } else if (remainingLegs.length > 0 && remainingLegs[0].kind === 'staircase') {
+            const stLeg = remainingLegs.shift()!;
+            if (stLeg.kind === 'staircase') {
+              eng.pendingMultiFloorLegs = remainingLegs;
+              eng.activeStairClimb = {
+                staircase: stLeg.staircase,
+                fromFloorId: stLeg.fromFloorId,
+                toFloorId: stLeg.toFloorId,
+                entryPt: stLeg.entryPt,
+                exitPt: stLeg.exitPt,
+                fromElevation: stLeg.fromElevation,
+                toElevation: stLeg.toElevation,
+                progress: 0,
+                durationSec: 2.1,
+              };
+            }
+          }
+          if (spatialAudioEnabledRef.current && spatialAudioRef.current) {
+            spatialAudioRef.current.setEnabled(true);
+          }
+        } else {
+          eng.teleportQueue = [];
+          eng.teleportTarget = null;
+          eng.teleportRing.visible = false;
+        }
+
+        const totalM = Number(multiPlan.totalDistanceM.toFixed(1));
+        setPathFinderHud({
+          label: `${dest.label} (${targetFl?.code ?? ''})`,
+          code: dest.code,
+          remainingM: totalM,
+          autoWalking: autoWalk,
+          protocolSummary: multiPlan.summary,
+          roomTrail: `${fl?.code ?? ''} → ${targetFl?.code ?? ''}`,
+          statusStep: eng.autoNavStatus,
+        });
+        setPathFinderOpen(false);
+        st.showToast(
+          autoWalk
+            ? `${multiPlan.summary}: walking to ${dest.code} on ${targetFl?.code ?? ''} (${totalM}m)`
+            : `${multiPlan.summary}: route to ${dest.code} (${totalM}m)`,
+          'info'
+        );
+        eng.requestRender();
+        return;
+      }
+
+      // Single-floor GMP routing
+      eng.pendingMultiFloorLegs = [];
+      eng.activeStairClimb = null;
 
       const plan = planGmpRoute(
         eng.navMesh,
@@ -1736,6 +1896,7 @@ export const Viewport3D: React.FC = () => {
         x: finalPt.x,
         z: finalPt.z,
         roomId: destRoomMatch?.id,
+        floorId: st.activeFloorId,
       };
       eng.pathFinderWaypoints = pts;
       eng.autoNavCheckpoints = autoWalk ? [...plan.checkpoints] : [];
@@ -1963,6 +2124,34 @@ export const Viewport3D: React.FC = () => {
         'success'
       );
       eng?.requestRender();
+    } else if (
+      item.kind === 'staircase' &&
+      eng &&
+      item.staircase &&
+      item.targetFloorId &&
+      item.entryPt &&
+      item.exitPt
+    ) {
+      const curFlId = storeRef.current.activeFloorId;
+      eng.teleportQueue = [];
+      eng.teleportTarget = null;
+      eng.pendingMultiFloorLegs = [];
+      eng.activeStairClimb = {
+        staircase: item.staircase,
+        fromFloorId: curFlId,
+        toFloorId: item.targetFloorId,
+        entryPt: { x: eng.fpPosX, z: eng.fpPosZ },
+        exitPt: item.exitPt,
+        fromElevation: item.fromElev ?? 0,
+        toElevation: item.toElev ?? 0,
+        progress: 0,
+        durationSec: 1.9,
+      };
+      storeRef.current.showToast(
+        `${item.actionLabel} via ${item.staircase.code}`,
+        'info'
+      );
+      eng.requestRender();
     }
   }, []);
 
@@ -2012,9 +2201,31 @@ export const Viewport3D: React.FC = () => {
     pathFinderGroup: THREE.Group;
     noGoZonesGroup: THREE.Group;
     pathFinderRig: PathFinderVisualRig | null;
-    pathFinderDest: { label: string; code: string; x: number; z: number; roomId?: string } | null;
+    pathFinderDest: {
+      label: string;
+      code: string;
+      x: number;
+      z: number;
+      roomId?: string;
+      floorId?: string;
+    } | null;
     pathFinderWaypoints: Array<{ x: number; z: number }>;
     teleportQueue: Array<{ x: number; z: number }>;
+    pendingMultiFloorLegs: MultiFloorRouteLeg[];
+    activeStairClimb: {
+      staircase: Staircase;
+      fromFloorId: string;
+      toFloorId: string;
+      entryPt: { x: number; z: number };
+      exitPt: { x: number; z: number };
+      fromElevation: number;
+      toElevation: number;
+      progress: number;
+      durationSec: number;
+    } | null;
+    fpStairElevOffset: number;
+    suppressFloorResetOnStairTransition: boolean;
+    lastStairFloorSwitchAt: number;
     autoNavCheckpoints: GmpRouteCheckpoint[];
     autoNavPendingDoorId: string | null;
     autoNavPauseUntil: number;
@@ -2525,15 +2736,122 @@ export const Viewport3D: React.FC = () => {
               }
             }
 
-            // Smooth velocity-damped manual walking (supports smooth acceleration + inertia coasting)
+            // Smooth velocity-damped manual walking + Active Staircase Climb Traversal
             const hasManualInput = inputLen > 0.02;
-            const hasResidualVel = !eng.teleportTarget && Math.hypot(eng.fpVelX, eng.fpVelZ) > 0.08;
+            const hasResidualVel = !eng.teleportTarget && !eng.activeStairClimb && Math.hypot(eng.fpVelX, eng.fpVelZ) > 0.08;
 
-            if (hasManualInput || hasResidualVel) {
+            if (eng.activeStairClimb) {
+              const climb = eng.activeStairClimb;
+              climb.progress = Math.min(1, climb.progress + dt / Math.max(0.6, climb.durationSec));
+              const ease =
+                climb.progress < 0.5
+                  ? 2 * climb.progress * climb.progress
+                  : 1 - Math.pow(-2 * climb.progress + 2, 2) / 2;
+              const prevX = eng.fpPosX;
+              const prevZ = eng.fpPosZ;
+              eng.fpPosX = climb.entryPt.x + (climb.exitPt.x - climb.entryPt.x) * ease;
+              eng.fpPosZ = climb.entryPt.z + (climb.exitPt.z - climb.entryPt.z) * ease;
+              const curElev = climb.fromElevation + (climb.toElevation - climb.fromElevation) * ease;
+              eng.fpStairElevOffset = curElev - floorElev;
+              const cdx = eng.fpPosX - prevX;
+              const cdz = eng.fpPosZ - prevZ;
+              if (Math.hypot(cdx, cdz) > 0.0005) {
+                const targetYaw = Math.atan2(-cdx, -cdz);
+                let dyaw = targetYaw - eng.fpYaw;
+                while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+                while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+                eng.fpYaw += dyaw * Math.min(1, dt * 10);
+                if (!eng.fpLookDragging) {
+                  let dcam = eng.fpYaw - eng.fpCamYaw;
+                  while (dcam > Math.PI) dcam -= Math.PI * 2;
+                  while (dcam < -Math.PI) dcam += Math.PI * 2;
+                  eng.fpCamYaw += dcam * Math.min(1, dt * 5);
+                }
+              }
+              movedThisFrame = true;
+              needsAnother = true;
+
+              if (climb.progress >= 1) {
+                const destFloorId = climb.toFloorId;
+                const destFl = storeRef.current.scene.floors.find((f) => f.id === destFloorId);
+                eng.fpPosX = climb.exitPt.x;
+                eng.fpPosZ = climb.exitPt.z;
+                eng.fpStairElevOffset = 0;
+                eng.activeStairClimb = null;
+                eng.lastStairFloorSwitchAt = now;
+                eng.suppressFloorResetOnStairTransition = true;
+                storeRef.current.setActiveFloor(destFloorId);
+
+                if (destFl) {
+                  const destWalls = storeRef.current.scene.walls.filter((w) => w.floorId === destFloorId);
+                  const destOpenings = storeRef.current.scene.openings.filter((o) => o.floorId === destFloorId);
+                  const destAssets = storeRef.current.scene.assets.filter(
+                    (a) => a.floorId === destFloorId && !a.hidden
+                  );
+                  eng.navMesh = buildFloorNavMesh(
+                    destFl,
+                    destWalls,
+                    destOpenings,
+                    destAssets,
+                    undefined,
+                    undefined,
+                    storeRef.current.scene.staircases
+                  );
+                }
+
+                // Continue queued multi-floor route legs on the destination floor
+                if (eng.pendingMultiFloorLegs.length > 0) {
+                  const nextLeg = eng.pendingMultiFloorLegs.shift()!;
+                  if (nextLeg.kind === 'walk') {
+                    const legPts = nextLeg.plan.points;
+                    eng.pathFinderWaypoints = legPts;
+                    eng.autoNavCheckpoints = [...nextLeg.plan.checkpoints];
+                    eng.teleportQueue = legPts.slice(1);
+                    eng.teleportTarget =
+                      eng.teleportQueue.shift() ?? legPts[legPts.length - 1] ?? null;
+                    eng.autoNavStatus = `Walking on ${destFl?.code ?? ''}...`;
+                    eng.pathFinderRig = populatePathFinderVisual(
+                      eng.pathFinderGroup,
+                      legPts,
+                      destFl?.elevation ?? 0,
+                      disposeObject3D,
+                      pathAlgorithmRef.current,
+                      nextLeg.plan.checkpoints
+                    );
+                    if (legPts.length > 0) {
+                      const lp = legPts[legPts.length - 1];
+                      eng.teleportRing.visible = true;
+                      eng.teleportRing.position.set(lp.x, (destFl?.elevation ?? 0) + 0.055, lp.z);
+                    }
+                    setPathFinderHud((prev) =>
+                      prev ? { ...prev, statusStep: eng.autoNavStatus } : null
+                    );
+                  } else if (nextLeg.kind === 'staircase') {
+                    eng.activeStairClimb = {
+                      staircase: nextLeg.staircase,
+                      fromFloorId: nextLeg.fromFloorId,
+                      toFloorId: nextLeg.toFloorId,
+                      entryPt: nextLeg.entryPt,
+                      exitPt: nextLeg.exitPt,
+                      fromElevation: nextLeg.fromElevation,
+                      toElevation: nextLeg.toElevation,
+                      progress: 0,
+                      durationSec: 2.1,
+                    };
+                  }
+                } else {
+                  storeRef.current.showToast(
+                    `Arrived on ${destFl?.code ?? destFloorId} · ${destFl?.name ?? ''}`,
+                    'success'
+                  );
+                }
+              }
+            } else if (hasManualInput || hasResidualVel) {
               if (hasManualInput) {
                 manualWalkActive = true;
                 eng.teleportTarget = null;
                 eng.teleportQueue = [];
+                eng.pendingMultiFloorLegs = [];
                 eng.autoNavPendingDoorId = null;
                 eng.autoNavPauseUntil = 0;
                 eng.autoNavStatus = null;
@@ -2649,6 +2967,54 @@ export const Viewport3D: React.FC = () => {
                 }
                 eng.fpPosX = stepX;
                 eng.fpPosZ = stepZ;
+
+                // Evaluate manual walking onto a connected staircase for live elevation & seamless floor switch
+                const flStairs = (storeRef.current.scene.staircases ?? []).filter(
+                  (st) => st.fromFloorId === flId || st.toFloorId === flId
+                );
+                let matchedStairOffset: number | null = null;
+                for (const st of flStairs) {
+                  const fFrom = storeRef.current.scene.floors.find((f) => f.id === st.fromFloorId);
+                  const fTo = storeRef.current.scene.floors.find((f) => f.id === st.toFloorId);
+                  if (!fFrom || !fTo) continue;
+                  const evalRes = evaluateStaircaseElevationAtPoint(
+                    st,
+                    eng.fpPosX,
+                    eng.fpPosZ,
+                    fFrom.elevation,
+                    fTo.elevation
+                  );
+                  if (evalRes.onStair) {
+                    matchedStairOffset = evalRes.elevationY - floorElev;
+                    const isFromCurrent = st.fromFloorId === flId;
+                    if (now - eng.lastStairFloorSwitchAt > 1400) {
+                      if (isFromCurrent && evalRes.progress >= 0.9) {
+                        eng.fpPosX = st.topLanding.x;
+                        eng.fpPosZ = st.topLanding.z;
+                        eng.fpStairElevOffset = 0;
+                        eng.lastStairFloorSwitchAt = now;
+                        eng.suppressFloorResetOnStairTransition = true;
+                        storeRef.current.setActiveFloor(st.toFloorId);
+                        storeRef.current.showToast(`Climbed ${st.code} → ${fTo.code}`, 'success');
+                        matchedStairOffset = 0;
+                      } else if (!isFromCurrent && evalRes.progress <= 0.1) {
+                        eng.fpPosX = st.bottomLanding.x;
+                        eng.fpPosZ = st.bottomLanding.z;
+                        eng.fpStairElevOffset = 0;
+                        eng.lastStairFloorSwitchAt = now;
+                        eng.suppressFloorResetOnStairTransition = true;
+                        storeRef.current.setActiveFloor(st.fromFloorId);
+                        storeRef.current.showToast(`Descended ${st.code} → ${fFrom.code}`, 'success');
+                        matchedStairOffset = 0;
+                      }
+                    }
+                    break;
+                  }
+                }
+                eng.fpStairElevOffset =
+                  matchedStairOffset !== null
+                    ? THREE.MathUtils.damp(eng.fpStairElevOffset, matchedStairOffset, 14, dt)
+                    : THREE.MathUtils.damp(eng.fpStairElevOffset, 0, 14, dt);
               }
               needsAnother = true;
             } else if (eng.teleportTarget) {
@@ -2798,6 +3164,33 @@ export const Viewport3D: React.FC = () => {
                   if (eng.teleportQueue.length > 0) {
                     eng.teleportTarget = eng.teleportQueue.shift() ?? null;
                     needsAnother = true;
+                  } else if (eng.pendingMultiFloorLegs.length > 0) {
+                    // Transition seamlessly onto the staircase leg for multi-floor Go-To
+                    eng.teleportTarget = null;
+                    const nextLeg = eng.pendingMultiFloorLegs.shift()!;
+                    if (nextLeg.kind === 'staircase') {
+                      const targetFl = storeRef.current.scene.floors.find(
+                        (f) => f.id === nextLeg.toFloorId
+                      );
+                      eng.autoNavStatus = `${
+                        nextLeg.direction === 'up' ? 'Climbing' : 'Descending'
+                      } ${nextLeg.staircase.code} → ${targetFl?.code ?? ''}`;
+                      eng.activeStairClimb = {
+                        staircase: nextLeg.staircase,
+                        fromFloorId: nextLeg.fromFloorId,
+                        toFloorId: nextLeg.toFloorId,
+                        entryPt: { x: eng.fpPosX, z: eng.fpPosZ },
+                        exitPt: nextLeg.exitPt,
+                        fromElevation: nextLeg.fromElevation,
+                        toElevation: nextLeg.toElevation,
+                        progress: 0,
+                        durationSec: 2.1,
+                      };
+                      setPathFinderHud((prev) =>
+                        prev ? { ...prev, statusStep: eng.autoNavStatus } : null
+                      );
+                      needsAnother = true;
+                    }
                   } else {
                     eng.teleportTarget = null;
                     eng.teleportRing.visible = false;
@@ -3086,8 +3479,9 @@ export const Viewport3D: React.FC = () => {
 
             // Update MAYA 3D Character Avatar (visible in 3rd-person mode, hidden in 1st-person & WebXR)
             const av = eng.walkAvatar;
+            const liveFloorY = floorElev + eng.fpStairElevOffset;
             av.root.visible = isThirdPerson;
-            av.root.position.set(eng.fpPosX, floorElev + eng.fpJumpY, eng.fpPosZ);
+            av.root.position.set(eng.fpPosX, liveFloorY + eng.fpJumpY, eng.fpPosZ);
             av.root.rotation.y = eng.fpYaw + Math.PI;
 
             // Keep ground contact halo anchored cleanly to the floor slab beneath MAYA
@@ -3204,7 +3598,7 @@ export const Viewport3D: React.FC = () => {
                 floorD,
                 openDoorsMap
               );
-              const targetCamY = floorElev + camH + eng.fpJumpY * 0.82;
+              const targetCamY = liveFloorY + camH + eng.fpJumpY * 0.82;
               if (!eng.camSmoothReady) {
                 eng.camSmoothX = safeCam.x;
                 eng.camSmoothY = targetCamY;
@@ -3230,16 +3624,17 @@ export const Viewport3D: React.FC = () => {
                 eng.camSmoothZ = clampedCam.z;
               }
               eng.perspCamera.position.set(eng.camSmoothX, eng.camSmoothY, eng.camSmoothZ);
-              eng.perspCamera.lookAt(eng.fpPosX, floorElev + 1.15 + eng.fpJumpY, eng.fpPosZ);
+              eng.perspCamera.lookAt(eng.fpPosX, liveFloorY + 1.15 + eng.fpJumpY, eng.fpPosZ);
               if (
                 manualWalkActive ||
+                eng.activeStairClimb ||
                 Math.hypot(eng.camSmoothX - safeCam.x, eng.camSmoothZ - safeCam.z) > 0.015
               ) {
                 needsAnother = true;
               }
             } else {
               eng.camSmoothReady = false;
-              eng.perspCamera.position.set(eng.fpPosX, floorElev + 1.66 + eng.fpJumpY, eng.fpPosZ);
+              eng.perspCamera.position.set(eng.fpPosX, liveFloorY + 1.66 + eng.fpJumpY, eng.fpPosZ);
               eng.perspCamera.rotation.order = 'YXZ';
               eng.perspCamera.rotation.set(eng.fpPitch, eng.fpYaw, 0);
             }
@@ -3248,7 +3643,7 @@ export const Viewport3D: React.FC = () => {
             if (spatialAudioRef.current && spatialAudioEnabledRef.current) {
               spatialAudioRef.current.updateListener(
                 eng.fpPosX,
-                floorElev + 1.66 + eng.fpJumpY,
+                liveFloorY + 1.66 + eng.fpJumpY,
                 eng.fpPosZ,
                 eng.fpYaw,
                 eng.fpPitch
@@ -3344,6 +3739,45 @@ export const Viewport3D: React.FC = () => {
                   }
                 }
               });
+
+              // Scan nearby staircases connected to this floor so pressing ENTER climbs/descends
+              const floorStairsScan = (storeRef.current.scene.staircases ?? []).filter(
+                (st) => st.fromFloorId === flId || st.toFloorId === flId
+              );
+              for (const st of floorStairsScan) {
+                const isGoingUp = st.fromFloorId === flId;
+                const entryPt = isGoingUp ? st.bottomLanding : st.topLanding;
+                const exitPt = isGoingUp ? st.topLanding : st.bottomLanding;
+                const targetFloorId = isGoingUp ? st.toFloorId : st.fromFloorId;
+                const targetFl = storeRef.current.scene.floors.find((f) => f.id === targetFloorId);
+                const d = Math.min(
+                  Math.hypot(entryPt.x - eng.fpPosX, entryPt.z - eng.fpPosZ),
+                  Math.hypot(st.x - eng.fpPosX, st.z - eng.fpPosZ)
+                );
+                if (d < Math.min(bestDist, 2.3) && targetFl) {
+                  bestDist = d;
+                  bestItem = {
+                    kind: 'staircase',
+                    id: st.id,
+                    code: st.code,
+                    title: st.name,
+                    actionLabel: isGoingUp
+                      ? `Climb to ${targetFl.code}`
+                      : `Descend to ${targetFl.code}`,
+                    detail: `${st.code} · ${targetFl.name}`,
+                    worldX: entryPt.x,
+                    worldY: floorElev + 1.4,
+                    worldZ: entryPt.z,
+                    staircase: st,
+                    targetFloorId: targetFl.id,
+                    targetFloorCode: targetFl.code,
+                    entryPt,
+                    exitPt,
+                    fromElev: floorElev,
+                    toElev: targetFl.elevation,
+                  };
+                }
+              }
 
               if (!bestItem || bestDist > 1.75) {
                 const flAssetsScan = storeRef.current.scene.assets.filter(
@@ -3645,6 +4079,36 @@ export const Viewport3D: React.FC = () => {
       if (!eng) return null;
       getPointerNDC(e);
       raycaster.setFromCamera(pointer, eng.activeCamera);
+
+      // 1. Check Flow Node & Midpoint Handles FIRST so 3D Flow Designer dragging is never blocked by floors/assets
+      if (eng.flowsGroup.children.length > 0) {
+        const flowHits = raycaster.intersectObjects(eng.flowsGroup.children, true);
+        for (const hit of flowHits) {
+          let node: THREE.Object3D | null = hit.object;
+          while (node && node !== eng.flowsGroup) {
+            if (
+              node.userData?.entityType === 'flow-node' ||
+              node.userData?.entityType === 'flow-mid'
+            ) {
+              return {
+                entityType: String(node.userData.entityType),
+                entityId: String(node.userData.entityId),
+                buildingId: node.userData.buildingId ? String(node.userData.buildingId) : undefined,
+                flowId: node.userData.flowId ? String(node.userData.flowId) : undefined,
+                nodeIdx: typeof node.userData.nodeIdx === 'number' ? node.userData.nodeIdx : undefined,
+                insertIdx: typeof node.userData.insertIdx === 'number' ? node.userData.insertIdx : undefined,
+                floorElev: typeof node.userData.floorElev === 'number' ? node.userData.floorElev : 0,
+                ox: typeof node.userData.ox === 'number' ? node.userData.ox : 0,
+                oz: typeof node.userData.oz === 'number' ? node.userData.oz : 0,
+                point: hit.point.clone(),
+              };
+            }
+            node = node.parent;
+          }
+        }
+      }
+
+      // 2. Check primary 3D architectural & equipment contentGroup
       const intersects = raycaster.intersectObjects(contentGroup.children, true);
       for (const hit of intersects) {
         let node: THREE.Object3D | null = hit.object;
@@ -3662,6 +4126,25 @@ export const Viewport3D: React.FC = () => {
           node = node.parent;
         }
       }
+
+      // 3. Fallback: pick flow tubes directly in 3D
+      if (eng.flowsGroup.children.length > 0) {
+        const flowHits = raycaster.intersectObjects(eng.flowsGroup.children, true);
+        for (const hit of flowHits) {
+          let node: THREE.Object3D | null = hit.object;
+          while (node && node !== eng.flowsGroup) {
+            if (node.userData?.entityType === 'flow' && node.userData?.entityId) {
+              return {
+                entityType: 'flow',
+                entityId: String(node.userData.entityId),
+                buildingId: node.userData.buildingId ? String(node.userData.buildingId) : undefined,
+                point: hit.point.clone(),
+              };
+            }
+            node = node.parent;
+          }
+        }
+      }
       return null;
     };
 
@@ -3671,6 +4154,13 @@ export const Viewport3D: React.FC = () => {
     let walkPinchStartDist = 0;
     let walkPinchStartFov = 58;
     let lastTouchTap: { time: number; x: number; y: number } | null = null;
+    let dragging3DFlowNode: {
+      flowId: string;
+      nodeIdx: number;
+      floorElev: number;
+      ox: number;
+      oz: number;
+    } | null = null;
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
@@ -3703,6 +4193,32 @@ export const Viewport3D: React.FC = () => {
         setPlaceSnapBadge(null);
         return;
       }
+      // 3D Flow Designer: grab & drag waypoint sphere handles directly on the 3D floor plane
+      if (
+        eng &&
+        !st.firstPersonMode &&
+        st.workspaceMode !== 'view' &&
+        (e.pointerType === 'touch' || e.button === 0)
+      ) {
+        const hitNode = pickEntityAtEvent(e);
+        if (
+          hitNode?.entityType === 'flow-node' &&
+          hitNode.flowId &&
+          typeof hitNode.nodeIdx === 'number'
+        ) {
+          dragging3DFlowNode = {
+            flowId: hitNode.flowId,
+            nodeIdx: hitNode.nodeIdx,
+            floorElev: hitNode.floorElev ?? 0,
+            ox: hitNode.ox ?? 0,
+            oz: hitNode.oz ?? 0,
+          };
+          eng.orbit.enabled = false;
+          st.selectEntity({ type: 'flow', id: hitNode.flowId });
+          e.stopPropagation();
+          return;
+        }
+      }
       if (eng && st.firstPersonMode) {
         eng.fpLookDragging = true;
         eng.fpLookLastX = e.clientX;
@@ -3714,6 +4230,32 @@ export const Viewport3D: React.FC = () => {
     const onPointerMove = (e: PointerEvent) => {
       const eng = engineRef.current;
       if (!eng) return;
+
+      if (dragging3DFlowNode) {
+        const st = storeRef.current;
+        getPointerNDC(e);
+        raycaster.setFromCamera(pointer, eng.activeCamera);
+        groundPlane.constant = -dragging3DFlowNode.floorElev;
+        if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
+          const fl = st.scene.flows.find((f) => f.id === dragging3DFlowNode?.flowId);
+          if (fl) {
+            const rawX = hitPoint.x - dragging3DFlowNode.ox;
+            const rawZ = hitPoint.z - dragging3DFlowNode.oz;
+            const nx = Number(
+              snapValue(rawX, st.snap.gridSize, st.snap.enabled && st.snap.snapToGrid).toFixed(2)
+            );
+            const nz = Number(
+              snapValue(rawZ, st.snap.gridSize, st.snap.enabled && st.snap.snapToGrid).toFixed(2)
+            );
+            const nextPts = fl.points.map((p, idx) =>
+              idx === dragging3DFlowNode?.nodeIdx ? { x: nx, z: nz } : p
+            );
+            st.updateFlowRoute(fl.id, { points: nextPts }, false);
+            requestRender();
+          }
+        }
+        return;
+      }
 
       if (e.pointerType === 'touch' && activeTouchPointers.has(e.pointerId)) {
         activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -4097,12 +4639,29 @@ export const Viewport3D: React.FC = () => {
         if (activeTouchPointers.size === 0) multiTouchGestureActive = false;
       }
       const eng = engineRef.current;
-      if (eng) eng.fpLookDragging = false;
+      if (eng) {
+        eng.fpLookDragging = false;
+        if (dragging3DFlowNode) {
+          dragging3DFlowNode = null;
+          eng.orbit.enabled = !storeRef.current.firstPersonMode;
+        }
+      }
     };
 
     const onPointerUp = (e: PointerEvent) => {
       const eng = engineRef.current;
       if (eng) eng.fpLookDragging = false;
+
+      if (dragging3DFlowNode) {
+        const stFlow = storeRef.current;
+        const fl = stFlow.scene.flows.find((f) => f.id === dragging3DFlowNode?.flowId);
+        if (fl) {
+          stFlow.updateFlowRoute(fl.id, { points: fl.points }, true);
+        }
+        dragging3DFlowNode = null;
+        if (eng) eng.orbit.enabled = !stFlow.firstPersonMode;
+        return;
+      }
 
       if (e.pointerType === 'touch') {
         activeTouchPointers.delete(e.pointerId);
@@ -4192,121 +4751,71 @@ export const Viewport3D: React.FC = () => {
             return;
           }
         }
-        if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
+        if (picked?.entityType === 'staircase') {
+          const stObj = (st.scene.staircases ?? []).find((s) => s.id === picked.entityId);
+          if (stObj && (stObj.fromFloorId === st.activeFloorId || stObj.toFloorId === st.activeFloorId)) {
+            const isUp = stObj.fromFloorId === st.activeFloorId;
+            const targetFlId = isUp ? stObj.toFloorId : stObj.fromFloorId;
+            const targetFl = st.scene.floors.find((f) => f.id === targetFlId);
+            if (targetFl) {
+              executeInteractableRef.current({
+                kind: 'staircase',
+                id: stObj.id,
+                code: stObj.code,
+                title: stObj.name,
+                actionLabel: isUp ? `Climb to ${targetFl.code}` : `Descend to ${targetFl.code}`,
+                detail: `${stObj.code} · ${targetFl.name}`,
+                worldX: stObj.x,
+                worldY: flElev + 1.4,
+                worldZ: stObj.z,
+                staircase: stObj,
+                targetFloorId: targetFl.id,
+                targetFloorCode: targetFl.code,
+                entryPt: isUp ? stObj.bottomLanding : stObj.topLanding,
+                exitPt: isUp ? stObj.topLanding : stObj.bottomLanding,
+                fromElev: flElev,
+                toElev: targetFl.elevation,
+              });
+              return;
+            }
+          }
+        }
+        // Interactive Floor Placement Mode ONLY for User-Defined No-Go Exclusion Zones
+        // (Floor-click movement / teleportation in Walk Mode is intentionally disabled — use WASD/Joystick or Go To!)
+        if (placingNoGoZoneRef.current && activeFl && raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
           const tx = Math.max(0.65, Math.min((activeFl?.width ?? 40) - 0.65, hitPoint.x));
           const tz = Math.max(0.65, Math.min((activeFl?.depth ?? 28) - 0.65, hitPoint.z));
-
-          // Interactive Floor Placement Mode for User-Defined Path Finder No-Go Exclusion Zones
-          if (placingNoGoZoneRef.current && activeFl) {
-            const existingCount = noGoZonesRef.current.filter((z) => z.floorId === activeFl.id).length;
-            const customLabel =
-              noGoLabelDraftRef.current.trim() || `No-Go Zone #${existingCount + 1}`;
-            const newZone: NoGoZone = {
-              id: `nogo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              floorId: activeFl.id,
-              label: customLabel,
-              kind: 'circle',
-              x: Number(tx.toFixed(2)),
-              z: Number(tz.toFixed(2)),
-              radius: noGoRadiusRef.current,
-            };
-            setNoGoZones((prev) => [...prev, newZone]);
-            setPlacingNoGoZone(false);
-            setNoGoLabelDraft('');
-            st.showToast(
-              `Marked "${customLabel}" (r=${newZone.radius?.toFixed(1)}m) as Path Finder No-Go zone`,
-              'info'
-            );
-            requestRender();
-            return;
-          }
-
-          const flWalls = st.scene.walls.filter((w) => w.floorId === st.activeFloorId);
-          const flOpenings = st.scene.openings.filter((o) => o.floorId === st.activeFloorId);
-          const safeDest = resolveStrictWallCollision(
-            tx,
-            tz,
-            tx,
-            tz,
-            0.28,
-            flWalls,
-            flOpenings,
-            activeFl?.width ?? 0,
-            activeFl?.depth ?? 0,
-            useMayaStore.getState().openDoors
+          const existingCount = noGoZonesRef.current.filter((z) => z.floorId === activeFl.id).length;
+          const customLabel =
+            noGoLabelDraftRef.current.trim() || `No-Go Zone #${existingCount + 1}`;
+          const newZone: NoGoZone = {
+            id: `nogo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            floorId: activeFl.id,
+            label: customLabel,
+            kind: 'circle',
+            x: Number(tx.toFixed(2)),
+            z: Number(tz.toFixed(2)),
+            radius: noGoRadiusRef.current,
+          };
+          setNoGoZones((prev) => [...prev, newZone]);
+          setPlacingNoGoZone(false);
+          setNoGoLabelDraft('');
+          st.showToast(
+            `Marked "${customLabel}" (r=${newZone.radius?.toFixed(1)}m) as Path Finder No-Go zone`,
+            'info'
           );
-          if (!eng.navMesh || eng.navMesh.isWalkable(safeDest.x, safeDest.z)) {
-            const floorRooms = st.scene.rooms.filter((r) => r.floorId === st.activeFloorId);
-            const destRoom = floorRooms.find(
-              (r) =>
-                safeDest.x >= r.x &&
-                safeDest.x <= r.x + r.width &&
-                safeDest.z >= r.z &&
-                safeDest.z <= r.z + r.depth
-            );
-            const algo = pathAlgorithmRef.current;
-            const plan = planGmpRoute(
-              eng.navMesh,
-              eng.fpPosX,
-              eng.fpPosZ,
-              safeDest.x,
-              safeDest.z,
-              floorRooms,
-              {
-                algorithm: algo,
-                noGoZones: noGoZonesRef.current,
-                rooms: floorRooms,
-              }
-            );
-            const pts = plan.points;
-            const finalPt = pts[pts.length - 1] ?? { x: safeDest.x, z: safeDest.z };
-            const distM = computePathLengthMeters(pts);
-            const label = destRoom ? destRoom.name : 'Selected Floor Point';
-            const code = destRoom ? destRoom.code : 'POINT';
+          requestRender();
+        }
+        return;
+      }
 
-            eng.pathFinderDest = {
-              label,
-              code,
-              x: finalPt.x,
-              z: finalPt.z,
-              roomId: destRoom?.id,
-            };
-            eng.pathFinderWaypoints = pts;
-            eng.autoNavCheckpoints = [...plan.checkpoints];
-            eng.autoNavPendingDoorId = null;
-            eng.autoNavPauseUntil = 0;
-            eng.autoNavStatus = plan.passesThroughPal
-              ? 'Routing via PAL gowning & clean corridor...'
-              : 'Walking along GMP path (auto-opening doors)...';
-            eng.pathFinderRig = populatePathFinderVisual(
-              eng.pathFinderGroup,
-              pts,
-              flElev,
-              disposeObject3D,
-              algo,
-              plan.checkpoints
-            );
-            eng.lastPathRerouteAt = performance.now();
-
-            eng.teleportQueue = pts.slice(1);
-            eng.teleportTarget = eng.teleportQueue.shift() ?? { x: finalPt.x, z: finalPt.z };
-            eng.teleportRing.visible = true;
-            eng.teleportRing.position.set(finalPt.x, flElev + 0.055, finalPt.z);
-
-            const roomTrail =
-              plan.roomSequence.length > 1
-                ? plan.roomSequence.map((r) => r.code).join(' → ')
-                : undefined;
-            setPathFinderHud({
-              label,
-              code,
-              remainingM: Number(distM.toFixed(1)),
-              autoWalking: true,
-              protocolSummary: plan.gmpProtocolSummary,
-              roomTrail,
-              statusStep: eng.autoNavStatus,
-            });
-            requestRender();
+      if (st.activeTool === 'place-staircase') {
+        if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
+          const sx = snapValue(hitPoint.x, st.snap.gridSize, st.snap.enabled && st.snap.snapToGrid);
+          const sz = snapValue(hitPoint.z, st.snap.gridSize, st.snap.enabled && st.snap.snapToGrid);
+          const placed = st.addStaircase(sx, sz);
+          if (placed) {
+            st.setActiveTool('select');
           }
         }
         return;
@@ -4517,13 +5026,49 @@ export const Viewport3D: React.FC = () => {
       }
 
       if (picked) {
-        const normalizedType = picked.entityType === 'door-interact' ? 'opening' : picked.entityType;
+        if (
+          picked.entityType === 'flow-mid' &&
+          picked.flowId &&
+          typeof picked.insertIdx === 'number' &&
+          st.workspaceMode !== 'view'
+        ) {
+          const fl = st.scene.flows.find((f) => f.id === picked.flowId);
+          if (fl && picked.insertIdx > 0 && picked.insertIdx < fl.points.length) {
+            const pA = fl.points[picked.insertIdx - 1];
+            const pB = fl.points[picked.insertIdx];
+            const inserted = [
+              ...fl.points.slice(0, picked.insertIdx),
+              {
+                x: Number(((pA.x + pB.x) / 2).toFixed(2)),
+                z: Number(((pA.z + pB.z) / 2).toFixed(2)),
+              },
+              ...fl.points.slice(picked.insertIdx),
+            ];
+            st.updateFlowRoute(fl.id, { points: inserted }, true);
+            st.selectEntity({ type: 'flow', id: fl.id });
+            setContextAssetId(null);
+            return;
+          }
+        }
+        const normalizedType =
+          picked.entityType === 'door-interact'
+            ? 'opening'
+            : picked.entityType === 'flow-node'
+              ? 'flow'
+              : picked.entityType;
         st.selectEntity({ type: normalizedType as any, id: picked.entityId }, e.shiftKey);
+        if (normalizedType === 'asset' && !e.shiftKey && st.activeTool === 'select') {
+          setContextAssetId(picked.entityId);
+          setInspectedPinKey(null);
+        } else {
+          setContextAssetId(null);
+        }
         if (normalizedType === 'opening' && st.workspaceMode === 'design') {
           st.setRightTab('properties');
           st.setRightPanelOpen(true);
         }
       } else if (!e.shiftKey) {
+        setContextAssetId(null);
         st.clearSelection();
       }
     };
@@ -4602,7 +5147,12 @@ export const Viewport3D: React.FC = () => {
 
       if (smartRoomId) {
         if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-          st.addSmartRoomFromTemplate(smartRoomId, hitPoint.x, hitPoint.z);
+          st.openRoomDimensionsModal({
+            kind: 'smart-room',
+            templateId: smartRoomId,
+            dropX: hitPoint.x,
+            dropZ: hitPoint.z,
+          });
         }
       } else if (templateId) {
         if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
@@ -4741,6 +5291,11 @@ export const Viewport3D: React.FC = () => {
       pathFinderDest: null,
       pathFinderWaypoints: [],
       teleportQueue: [],
+      pendingMultiFloorLegs: [],
+      activeStairClimb: null,
+      fpStairElevOffset: 0,
+      suppressFloorResetOnStairTransition: false,
+      lastStairFloorSwitchAt: 0,
       autoNavCheckpoints: [],
       autoNavPendingDoorId: null,
       autoNavPauseUntil: 0,
@@ -5057,8 +5612,19 @@ export const Viewport3D: React.FC = () => {
     const flWalls = sceneData.walls.filter((w) => w.floorId === activeFl.id);
     const flOpenings = sceneData.openings.filter((o) => o.floorId === activeFl.id);
     const flAssets = sceneData.assets.filter((a) => a.floorId === activeFl.id && !a.hidden);
+    const flStairs = (sceneData.staircases ?? []).filter(
+      (st) => st.fromFloorId === activeFl.id || st.toFloorId === activeFl.id
+    );
 
-    const nm = buildFloorNavMesh(activeFl, flWalls, flOpenings, flAssets);
+    const nm = buildFloorNavMesh(
+      activeFl,
+      flWalls,
+      flOpenings,
+      flAssets,
+      undefined,
+      undefined,
+      sceneData.staircases
+    );
     eng.navMesh = nm;
     setFpState((prev) => ({ ...prev, walkablePct: nm.walkablePercent }));
 
@@ -5070,7 +5636,7 @@ export const Viewport3D: React.FC = () => {
     }
 
     if (showNavMesh) {
-      const vis = buildNavMeshVisualGroup(nm, activeFl.elevation + 0.06);
+      const vis = buildNavMeshVisualGroup(nm, activeFl.elevation + 0.06, flStairs);
       eng.navMeshGroup.add(vis);
     }
     eng.requestRender();
@@ -5081,6 +5647,7 @@ export const Viewport3D: React.FC = () => {
     sceneData.walls,
     sceneData.openings,
     sceneData.assets,
+    sceneData.staircases,
     showNavMesh,
   ]);
 
@@ -5151,7 +5718,17 @@ export const Viewport3D: React.FC = () => {
             : null;
         const floorElev = activeFl?.elevation ?? 0;
 
-        if (restorePose) {
+        if (eng.suppressFloorResetOnStairTransition) {
+          // Preserve MAYA's exact staircase exit landing coordinates & yaw when switching floors via stairs
+          eng.suppressFloorResetOnStairTransition = false;
+          eng.fpJumpY = 0;
+          eng.fpVelX = 0;
+          eng.fpVelZ = 0;
+          eng.fpVelY = 0;
+          eng.fpStairElevOffset = 0;
+          eng.camSmoothReady = false;
+          eng.fpOnGround = true;
+        } else if (restorePose) {
           eng.fpPosX = restorePose.x;
           eng.fpPosZ = restorePose.z;
           eng.fpJumpY = 0;
@@ -7462,6 +8039,44 @@ export const Viewport3D: React.FC = () => {
             });
         }
 
+        // 7. Procedural Multi-Part 3D Staircases (Vertical Floor Transitions Snapped to NavMesh)
+        if (!isOrgIsolation && (sceneData.staircases?.length ?? 0) > 0) {
+          (sceneData.staircases ?? []).forEach((stair) => {
+            if (stair.buildingId !== bldg.id) return;
+            const startsHere = stair.fromFloorId === floor.id;
+            const endsHereOnly =
+              !startsHere &&
+              stair.toFloorId === floor.id &&
+              !showAllFloors &&
+              floor.id === activeFloorId;
+            if (!startsHere && !endsHereOnly) return;
+
+            const fromFl = sceneData.floors.find((f) => f.id === stair.fromFloorId);
+            const toFl = sceneData.floors.find((f) => f.id === stair.toFloorId);
+            const deltaH =
+              fromFl && toFl
+                ? Math.max(2.2, Math.abs(toFl.elevation - fromFl.elevation))
+                : Math.max(2.8, floor.height || 3.6);
+            const isSel = selectedSet.has(`staircase:${stair.id}`);
+
+            const stairGrp = buildProceduralStaircaseGroup(stair, {
+              heightDelta: deltaH,
+              selected: isSel,
+              clipPlanes,
+              showNavNodes: showNavMesh || activeTool === 'place-staircase',
+            });
+            if (endsHereOnly) {
+              stairGrp.position.y = -deltaH;
+            }
+            stairGrp.userData = {
+              entityType: 'staircase',
+              entityId: stair.id,
+              buildingId: bldg.id,
+            };
+            floorGroup.add(stairGrp);
+          });
+        }
+
         // (Flows, HVAC, and Network Trace are built in dedicated lightweight layer effects below so toggling them never rebuilds building geometry)
 
         // 8. Multi-Point Measurement Tape & Area Markers in 3D
@@ -7683,6 +8298,65 @@ export const Viewport3D: React.FC = () => {
           arrow.position.copy(last);
           arrow.quaternion.setFromUnitVectors(upVec, dir);
           floorFlowGrp.add(arrow);
+
+          // Interactive 3D Draggable Flow Node Spheres & Midpoint Insert Handles in Design Mode
+          if (!isReadOnly && (isSel || editingFlowId === flow.id)) {
+            const nodeGeo = new THREE.SphereGeometry(0.24, 14, 14);
+            const nodeRingGeo = new THREE.RingGeometry(0.28, 0.38, 20);
+            const midGeo = new THREE.OctahedronGeometry(0.16, 0);
+            const nodeMat = new THREE.MeshStandardMaterial({
+              color: '#FFFFFF',
+              emissive: '#8B5CF6',
+              emissiveIntensity: 0.7,
+              roughness: 0.25,
+            });
+            const ringMat = new THREE.MeshBasicMaterial({
+              color: flow.color,
+              side: THREE.DoubleSide,
+            });
+            const midMat = new THREE.MeshStandardMaterial({
+              color: '#8B5CF6',
+              emissive: '#A78BFA',
+              emissiveIntensity: 0.55,
+              roughness: 0.3,
+            });
+
+            flow.points.forEach((p, idx) => {
+              const handle = new THREE.Mesh(nodeGeo, nodeMat);
+              handle.position.set(p.x, 0.28, p.z);
+              handle.userData = {
+                entityType: 'flow-node',
+                entityId: flow.id,
+                flowId: flow.id,
+                nodeIdx: idx,
+                buildingId: bldg.id,
+                floorElev: oy,
+                ox,
+                oz,
+              };
+              floorFlowGrp.add(handle);
+
+              const halo = new THREE.Mesh(nodeRingGeo, ringMat);
+              halo.rotation.x = -Math.PI / 2;
+              halo.position.set(p.x, 0.08, p.z);
+              halo.userData = handle.userData;
+              floorFlowGrp.add(halo);
+
+              if (idx < flow.points.length - 1) {
+                const nextP = flow.points[idx + 1];
+                const midMesh = new THREE.Mesh(midGeo, midMat);
+                midMesh.position.set((p.x + nextP.x) / 2, 0.24, (p.z + nextP.z) / 2);
+                midMesh.userData = {
+                  entityType: 'flow-mid',
+                  entityId: flow.id,
+                  flowId: flow.id,
+                  insertIdx: idx + 1,
+                  buildingId: bldg.id,
+                };
+                floorFlowGrp.add(midMesh);
+              }
+            });
+          }
         });
       });
     });
@@ -7733,6 +8407,8 @@ export const Viewport3D: React.FC = () => {
     showAllFloors,
     lightingMode,
     selected,
+    editingFlowId,
+    isReadOnly,
   ]);
 
   // Independent InstancedMesh 3D HVAC Ductwork & HEPA Diffuser Overlay (~12 draw calls, <2ms toggle!)
@@ -8771,7 +9447,54 @@ export const Viewport3D: React.FC = () => {
     [openRiskModal]
   );
 
-  // Project 3D sensor & architectural room pins with cached viewport size, camera dirty check, and 2D collision culling
+  // Interactive 3D Asset Context Popover Anchor & Metadata
+  const contextAssetData = useMemo(() => {
+    if (!contextAssetId || firstPersonMode) return null;
+    const asset = sceneData.assets.find((a) => a.id === contextAssetId);
+    if (!asset) return null;
+    const fl = sceneData.floors.find((f) => f.id === asset.floorId) ?? null;
+    const bldg = fl ? sceneData.buildings.find((b) => b.id === fl.buildingId) ?? null : null;
+    const rm = asset.roomId
+      ? sceneData.rooms.find((r) => r.id === asset.roomId) ?? null
+      : sceneData.rooms.find(
+          (r) =>
+            r.floorId === asset.floorId &&
+            asset.x >= r.x &&
+            asset.x <= r.x + r.width &&
+            asset.z >= r.z &&
+            asset.z <= r.z + r.depth
+        ) ?? null;
+    const isMultiBuilding = drillLevel === 'campus' || isolatedAssetType !== null;
+    const ox = isMultiBuilding ? bldg?.originX ?? 0 : 0;
+    const oz = isMultiBuilding ? bldg?.originZ ?? 0 : 0;
+    const explodedOffset = explodedFactor * (fl?.levelIndex ?? 0) * 5.2;
+    const fmea = getTargetFmeaSummary(riskIncidents, 'asset', asset.id);
+    return {
+      asset,
+      room: rm,
+      floor: fl,
+      compliance: gmpComplianceByAssetId[asset.id] ?? null,
+      fmeaMaxRpn: fmea?.maxRpn ?? 0,
+      fmeaOpenCount: fmea?.openCount ?? 0,
+      wx: ox + asset.x,
+      wy: (fl?.elevation ?? 0) + explodedOffset + asset.y + asset.height + 0.35,
+      wz: oz + asset.z,
+    };
+  }, [
+    contextAssetId,
+    firstPersonMode,
+    sceneData.assets,
+    sceneData.floors,
+    sceneData.buildings,
+    sceneData.rooms,
+    drillLevel,
+    isolatedAssetType,
+    explodedFactor,
+    riskIncidents,
+    gmpComplianceByAssetId,
+  ]);
+
+  // Project 3D sensor, architectural room pins & active Asset Context Popover with zero React re-renders per frame
   useEffect(() => {
     const projectAll = (force = false) => {
       const eng = engineRef.current;
@@ -8859,11 +9582,40 @@ export const Viewport3D: React.FC = () => {
           el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       });
+
+      // Position floating 3D Asset Context Popover cleanly inside viewport bounds
+      const popEl = assetPopoverDomRef.current;
+      if (popEl && contextAssetData) {
+        if (w < 640) {
+          // Mobile-first clean bottom-anchored sheet inside the viewport
+          popEl.style.left = '50%';
+          popEl.style.top = 'auto';
+          popEl.style.bottom = '14px';
+          popEl.style.transform = 'translateX(-50%)';
+          popEl.style.opacity = '1';
+        } else {
+          _projVec
+            .set(contextAssetData.wx, contextAssetData.wy, contextAssetData.wz)
+            .project(eng.activeCamera);
+          const behind = _projVec.z > 1 || _projVec.z < -1;
+          const rawX = behind ? w * 0.5 : (_projVec.x * 0.5 + 0.5) * w;
+          const rawY = behind ? h * 0.5 : (-_projVec.y * 0.5 + 0.5) * h;
+          const cardW = Math.min(344, w - 24);
+          const cardH = Math.min(popEl.offsetHeight || 350, h - 76);
+          const placeLeft = Math.max(12, Math.min(w - cardW - 12, rawX + 18));
+          const placeTop = Math.max(54, Math.min(h - cardH - 58, rawY - cardH * 0.45));
+          popEl.style.left = '0px';
+          popEl.style.top = '0px';
+          popEl.style.bottom = 'auto';
+          popEl.style.transform = `translate3d(${placeLeft.toFixed(1)}px, ${placeTop.toFixed(1)}px, 0)`;
+          popEl.style.opacity = '1';
+        }
+      }
     };
 
     projectPinsRef.current = projectAll;
     projectAll(true);
-  }, [visibleSensorPins, visibleRoomPins, inspectedPinKey, spotlightRoomId]);
+  }, [visibleSensorPins, visibleRoomPins, inspectedPinKey, spotlightRoomId, contextAssetData]);
 
   // Derived breadcrumbs for Spatial Drill-Down HUD
   const activeBuilding = sceneData.buildings.find((b) => b.id === activeBuildingId);
@@ -8982,7 +9734,7 @@ export const Viewport3D: React.FC = () => {
           activeTool === 'draw-room') &&
         placeSnapBadge && (
           <div
-            className={`pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-xl border text-[11px] font-mono font-bold shadow-xl ${
+            className={`pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xl border text-[11px] font-mono font-bold shadow-xl ${
               placeSnapBadge.isWarning
                 ? 'bg-rose-950/95 border-rose-400 text-rose-200'
                 : placeSnapBadge.isWall
@@ -8996,7 +9748,7 @@ export const Viewport3D: React.FC = () => {
 
       {/* Physical QR Scan Instant Highlight HUD */}
       {qrHighlight && !firstPersonMode && (
-        <div className="absolute top-14 left-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#111116]/95 border border-emerald-500/60 shadow-xl text-[11px] text-zinc-100 max-w-[calc(100%-24px)]">
+        <div className="absolute top-14 left-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#111116]/95 border border-emerald-500/60 shadow-xl text-[11px] text-zinc-100 max-w-[calc(100%-24px)]">
           <span className="font-mono font-bold text-emerald-400 shrink-0">QR LOCK</span>
           <span className="text-zinc-500">·</span>
           <span className="font-mono font-semibold text-amber-400 shrink-0">{qrHighlight.code}</span>
@@ -9028,7 +9780,7 @@ export const Viewport3D: React.FC = () => {
 
       {/* MAYA Global Voice Command Highlight Banner */}
       {voiceHighlightBanner && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-[#111118]/95 border border-amber-400/70 shadow-2xl text-[11px] text-zinc-100 max-w-[calc(100%-24px)]">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-[#111118]/95 border border-amber-400/70 shadow-2xl text-[11px] text-zinc-100 max-w-[calc(100%-24px)]">
           <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <div className="min-w-0">
             <div className="font-semibold text-white truncate">{voiceHighlightBanner.title}</div>
@@ -9062,7 +9814,7 @@ export const Viewport3D: React.FC = () => {
       <div className="absolute top-2.5 inset-x-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none">
         {/* Left: Spatial 3D Drill-Down Breadcrumb HUD (hidden during Walk Mode) */}
         {!firstPersonMode ? (
-          <div className="pointer-events-auto flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-white/95 dark:bg-[#131319]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-lg text-[11px] min-w-0 overflow-x-auto no-scrollbar">
+          <div className="pointer-events-auto flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-white dark:bg-[#131319] border border-zinc-200 dark:border-zinc-800 shadow-lg text-[11px] min-w-0 overflow-x-auto no-scrollbar">
             {drillLevel !== 'campus' && (
               <button
                 onClick={handleDrillStepBack}
@@ -9221,7 +9973,7 @@ export const Viewport3D: React.FC = () => {
           </button>
 
           {!firstPersonMode && (
-            <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-xl bg-white/95 dark:bg-[#131319]/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 shadow-lg text-[11px]">
+            <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-xl bg-white dark:bg-[#131319] border border-zinc-200 dark:border-zinc-800 shadow-lg text-[11px]">
               {renderStyleOptions.map((opt) => (
                 <button
                   key={opt.id}
@@ -9247,7 +9999,7 @@ export const Viewport3D: React.FC = () => {
       {activeNetworkTrace && !firstPersonMode && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex flex-wrap sm:flex-nowrap items-center gap-2 px-3.5 py-2 rounded-2xl border border-cyan-500/60 bg-[#0D1320] text-cyan-50 shadow-2xl text-xs max-w-[94%]"
+          className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-wrap sm:flex-nowrap items-center gap-2 px-3.5 py-2 rounded-2xl border border-cyan-500/60 bg-[#0D1320] text-cyan-50 shadow-2xl text-xs max-w-[94%]"
         >
           <Route className="w-4 h-4 text-cyan-400 shrink-0" />
           <div className="min-w-0">
@@ -9373,7 +10125,7 @@ export const Viewport3D: React.FC = () => {
               </button>
 
               {showDecompPopover && (
-                <div className="absolute right-12 bottom-0 w-56 rounded-2xl bg-[#111118] border border-amber-500/50 shadow-2xl p-3 text-zinc-100 z-30">
+                <div className="absolute right-12 bottom-0 w-56 rounded-2xl bg-[#111118] border border-amber-500/50 shadow-2xl p-3 text-zinc-100 z-[25]">
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <span className="text-[10.5px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                       <Layers className="w-3.5 h-3.5" />
@@ -9528,7 +10280,7 @@ export const Viewport3D: React.FC = () => {
         const rmFmea = getTargetFmeaSummary(riskIncidents, 'room', rm.id, true);
 
         return (
-          <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 w-[440px] max-w-[calc(100%-24px)] rounded-2xl bg-[#111117] border border-zinc-700/80 shadow-[0_24px_60px_rgba(0,0,0,0.75)] p-3.5 text-zinc-100">
+          <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 w-[440px] max-w-[calc(100%-24px)] rounded-2xl bg-[#111117] border border-zinc-700/80 shadow-[0_24px_60px_rgba(0,0,0,0.75)] p-3.5 text-zinc-100">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-zinc-400">
@@ -9757,7 +10509,7 @@ export const Viewport3D: React.FC = () => {
 
       {/* Unified Non-Overlapping Top-Center Banner Stack (VR Immersion + Walkthrough Strip + Org Isolation + Eligibility Highlight) */}
       {(firstPersonMode || vrSessionActive || isolatedAssetType || activeLineHighlight) && (
-        <div className="absolute top-3 sm:top-14 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 max-w-[calc(100%-24px)] pointer-events-none">
+        <div className="absolute top-3 sm:top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[calc(100%-24px)] pointer-events-none">
           {vrSessionActive && (
             <div className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-[#0C1520]/95 border border-cyan-500/60 text-cyan-50 text-[11px] shadow-2xl overflow-x-auto max-w-full">
               <span className="flex items-center gap-1.5 font-semibold text-cyan-300 whitespace-nowrap shrink-0">
@@ -10053,11 +10805,62 @@ export const Viewport3D: React.FC = () => {
         </div>
       )}
 
+      {/* Interactive 3D Asset Context Popover (Anchored to Clicked 3D Asset, Telemetry Summary + Related Work Orders) */}
+      {contextAssetData && !inspectedPin && (
+        <div
+          ref={assetPopoverDomRef}
+          className="absolute z-[25] pointer-events-auto transition-opacity duration-150"
+          style={{ opacity: 0 }}
+        >
+          <AssetContextPopover
+            asset={contextAssetData.asset}
+            room={contextAssetData.room}
+            floor={contextAssetData.floor}
+            sensors={sensors}
+            workOrders={gmpWorkOrders}
+            compliance={contextAssetData.compliance}
+            fmeaMaxRpn={contextAssetData.fmeaMaxRpn}
+            fmeaOpenCount={contextAssetData.fmeaOpenCount}
+            onClose={() => setContextAssetId(null)}
+            onOpenWorkOrder={(woId) => {
+              setContextAssetId(null);
+              openGmpModal({
+                tab: 'workorders',
+                assetId: contextAssetData.asset.id,
+                workOrderId: woId ?? null,
+                workOrderSubTab: 'inbox',
+              });
+            }}
+            onCreateWorkOrder={() => {
+              setContextAssetId(null);
+              openGmpModal({
+                tab: 'workorders',
+                assetId: contextAssetData.asset.id,
+                workOrderSubTab: 'create',
+              });
+            }}
+            onOpenDetails={() => {
+              setContextAssetId(null);
+              openEntityInfo({ type: 'asset', id: contextAssetData.asset.id });
+            }}
+            onOpenTrends={() => {
+              setContextAssetId(null);
+              openDashboard({ tab: 'trends', assetId: contextAssetData.asset.id });
+            }}
+            onOpenRack={() => {
+              setContextAssetId(null);
+              openRackDesigner(contextAssetData.asset.id);
+            }}
+            onFocusAsset={() => focusEntity({ type: 'asset', id: contextAssetData.asset.id })}
+          />
+        </div>
+      )}
+
       {/* Focused Single-Object 3D & Live Telemetry Inspection Dialog (Opaque Charcoal, Zero WebGL Blur, Pinch-Protected) */}
       {inspectedPin && (
         <div
           ref={focusedInspectorRef}
-          className="absolute top-16 left-3 z-30 w-[364px] max-w-[calc(100%-24px)] rounded-3xl bg-white dark:bg-[#13131A] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          className="absolute top-16 left-3 z-[25] w-[364px] max-w-[calc(100%-24px)] rounded-3xl bg-white dark:bg-[#13131A] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
         >
           <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#181822] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -10177,6 +10980,7 @@ export const Viewport3D: React.FC = () => {
                 {activeTool === 'place-camera' && 'Click floor to place new camera'}
                 {activeTool === 'place-door' && 'Hover & click any highlighted wall drop zone to place door'}
                 {activeTool === 'place-window' && 'Hover & click any highlighted wall drop zone to place window'}
+                {activeTool === 'place-staircase' && t.staircase.placeHint}
                 {activeTool === 'measure' && 'Click two points on the floor to measure distance'}
                 {activeTool === 'draw-wall' &&
                   (wallChainAnchor
@@ -10770,7 +11574,7 @@ export const Viewport3D: React.FC = () => {
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-zinc-300 hover:text-white font-medium cursor-pointer whitespace-nowrap"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-violet-400" />
-                  <span>Scene Dock</span>
+                  <span>{t.panels.sceneDock}</span>
                   <ChevronUp className="w-3.5 h-3.5 text-zinc-500" />
                 </button>
               ) : (
@@ -10787,7 +11591,7 @@ export const Viewport3D: React.FC = () => {
                     }`}
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    <span>{categoryFilter === 'all' ? 'X-Ray' : getCategoryMeta(categoryFilter).shortLabel}</span>
+                    <span>{categoryFilter === 'all' ? t.panels.xray : getCategoryMeta(categoryFilter).shortLabel}</span>
                   </button>
 
                   <button
@@ -10802,9 +11606,9 @@ export const Viewport3D: React.FC = () => {
                     }`}
                   >
                     <Waypoints className="w-3.5 h-3.5 text-violet-400" />
-                    <span>Flows</span>
+                    <span>{t.panels.flows}</span>
                     <span className="font-mono tabular-nums text-[10px] opacity-75">
-                      {showFlows ? visibleFlows.length : 'Off'}
+                      {showFlows ? visibleFlows.length : t.common.off}
                     </span>
                   </button>
 
@@ -10820,7 +11624,7 @@ export const Viewport3D: React.FC = () => {
                     }`}
                   >
                     <Wind className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>HVAC</span>
+                    <span>{t.common.hvac}</span>
                   </button>
 
                   <button
@@ -10835,7 +11639,7 @@ export const Viewport3D: React.FC = () => {
                     }`}
                   >
                     <Radio className="w-3.5 h-3.5 text-violet-400" />
-                    <span>Sensors</span>
+                    <span>{t.panels.sensors}</span>
                   </button>
 
                   <button
@@ -10850,7 +11654,7 @@ export const Viewport3D: React.FC = () => {
                     }`}
                   >
                     <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-                    <span>FMEA</span>
+                    <span>{t.panels.fmea}</span>
                     {activeFmeaIncidents.length > 0 && (
                       <span className="font-mono tabular-nums text-[10px] font-bold">
                         {activeFmeaIncidents.length}
@@ -10907,7 +11711,7 @@ export const Viewport3D: React.FC = () => {
         return (
           <>
             {/* Bottom-Left Tactile 360° Virtual Walk Joystick (100% Unobstructed on Mobile & Desktop) */}
-            <div className="absolute bottom-4 left-3 sm:left-4 z-30 flex items-end gap-2.5 select-none">
+            <div className="absolute bottom-4 left-3 sm:left-4 z-20 flex items-end gap-2.5 select-none">
               <div
                 ref={joyPadRef}
                 onPointerDown={handleJoyPointerDown}
@@ -10944,7 +11748,7 @@ export const Viewport3D: React.FC = () => {
             </div>
 
             {/* Bottom-Right Ergonomic Action Buttons on Mobile, Left-Adjacent on Large Desktop (Zero Overlap) */}
-            <div className="absolute bottom-4 right-3 md:right-auto md:left-[138px] z-30 flex flex-col gap-2 pb-0.5 select-none">
+            <div className="absolute bottom-4 right-3 md:right-auto md:left-[138px] z-20 flex flex-col gap-2 pb-0.5 select-none">
               <button
                 type="button"
                 onClick={() =>
@@ -10987,16 +11791,20 @@ export const Viewport3D: React.FC = () => {
                     className={`w-11 h-11 rounded-full border-2 flex items-center justify-center shadow-[0_0_22px_rgba(34,211,238,0.55)] active:scale-95 transition cursor-pointer ${
                       nearbyInteractable.kind === 'door'
                         ? 'bg-cyan-500 border-cyan-200 text-zinc-950'
-                        : nearbyInteractable.kind === 'gown'
-                          ? 'bg-sky-400 border-cyan-100 text-zinc-950'
-                          : nearbyInteractable.kind === 'light'
-                            ? 'bg-amber-400 border-amber-200 text-zinc-950'
-                            : 'bg-violet-500 border-violet-200 text-white'
+                        : nearbyInteractable.kind === 'staircase'
+                          ? 'bg-emerald-500 border-emerald-200 text-zinc-950'
+                          : nearbyInteractable.kind === 'gown'
+                            ? 'bg-sky-400 border-cyan-100 text-zinc-950'
+                            : nearbyInteractable.kind === 'light'
+                              ? 'bg-amber-400 border-amber-200 text-zinc-950'
+                              : 'bg-violet-500 border-violet-200 text-white'
                     }`}
                     title={`${nearbyInteractable.actionLabel} (Enter)`}
                   >
                     {nearbyInteractable.kind === 'door' ? (
                       <DoorOpen className="w-5 h-5" />
+                    ) : nearbyInteractable.kind === 'staircase' ? (
+                      <ArrowUp className="w-5 h-5" />
                     ) : nearbyInteractable.kind === 'gown' ? (
                       <ShieldCheck className="w-5 h-5" />
                     ) : nearbyInteractable.kind === 'light' ? (
@@ -11026,13 +11834,13 @@ export const Viewport3D: React.FC = () => {
               )}
             </div>
 
-            {/* Universal 3D-Anchored Floating Interaction Sign (Doors, Gowning Station, Light Switches, Equipment — ENTER Key) */}
+            {/* Universal 3D-Anchored Floating Interaction Sign (Doors, Staircases, Gowning Station, Light Switches, Equipment — ENTER Key) */}
             {nearbyInteractable && (
               <div
                 style={{
                   transform: `translate3d(${nearbyInteractable.screenX}px, ${nearbyInteractable.screenY}px, 0) translate(-50%, -100%)`,
                 }}
-                className="absolute top-0 left-0 z-30 pointer-events-auto transition-transform duration-75"
+                className="absolute top-0 left-0 z-[25] pointer-events-auto transition-transform duration-75"
               >
                 <button
                   type="button"
@@ -11040,11 +11848,13 @@ export const Viewport3D: React.FC = () => {
                   className={`flex items-center gap-2 px-3 py-1.5 rounded-2xl border shadow-[0_12px_32px_rgba(0,0,0,0.8)] text-left cursor-pointer transition hover:scale-[1.03] ${
                     nearbyInteractable.kind === 'door'
                       ? 'bg-[#0C1524] border-cyan-400/80 text-cyan-50'
-                      : nearbyInteractable.kind === 'gown'
-                        ? 'bg-[#081A24] border-sky-400/85 text-sky-50'
-                        : nearbyInteractable.kind === 'light'
-                          ? 'bg-[#19160C] border-amber-400/80 text-amber-50'
-                          : 'bg-[#141122] border-violet-400/80 text-violet-50'
+                      : nearbyInteractable.kind === 'staircase'
+                        ? 'bg-[#091F18] border-emerald-400/85 text-emerald-50'
+                        : nearbyInteractable.kind === 'gown'
+                          ? 'bg-[#081A24] border-sky-400/85 text-sky-50'
+                          : nearbyInteractable.kind === 'light'
+                            ? 'bg-[#19160C] border-amber-400/80 text-amber-50'
+                            : 'bg-[#141122] border-violet-400/80 text-violet-50'
                   }`}
                 >
                   <span className="px-1.5 py-0.5 rounded-md bg-white text-zinc-950 font-mono text-[10px] font-extrabold tracking-wide shrink-0">
@@ -11052,6 +11862,8 @@ export const Viewport3D: React.FC = () => {
                   </span>
                   {nearbyInteractable.kind === 'door' ? (
                     <DoorOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  ) : nearbyInteractable.kind === 'staircase' ? (
+                    <ArrowUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   ) : nearbyInteractable.kind === 'gown' ? (
                     <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                   ) : nearbyInteractable.kind === 'light' ? (
@@ -11085,7 +11897,7 @@ export const Viewport3D: React.FC = () => {
                 );
               const primarySop = assetSops[0];
               return (
-                <div className="absolute top-16 right-3 z-30 w-[300px] max-w-[calc(100%-24px)] rounded-2xl bg-[#111118]/95 border border-violet-500/60 shadow-2xl p-3 text-zinc-100 space-y-2.5 backdrop-blur-md">
+                <div className="absolute top-16 right-3 z-[25] w-[300px] max-w-[calc(100%-24px)] rounded-2xl bg-[#111118] border border-violet-500/60 shadow-2xl p-3 text-zinc-100 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-mono text-[10px] font-bold text-amber-400">
@@ -11205,6 +12017,28 @@ export const Viewport3D: React.FC = () => {
                       currentRoomId={curRoom?.id ?? null}
                       floorRooms={sceneData.rooms.filter((r) => r.floorId === activeFloorId)}
                       floorAssets={sceneData.assets.filter((a) => a.floorId === activeFloorId && !a.hidden)}
+                      buildingFloors={sceneData.floors.filter(
+                        (f) => f.buildingId === (activeFloor?.buildingId ?? activeBuildingId)
+                      )}
+                      buildingRooms={sceneData.rooms.filter((r) =>
+                        sceneData.floors.some(
+                          (f) =>
+                            f.id === r.floorId &&
+                            f.buildingId === (activeFloor?.buildingId ?? activeBuildingId)
+                        )
+                      )}
+                      buildingAssets={sceneData.assets.filter(
+                        (a) =>
+                          !a.hidden &&
+                          sceneData.floors.some(
+                            (f) =>
+                              f.id === a.floorId &&
+                              f.buildingId === (activeFloor?.buildingId ?? activeBuildingId)
+                          )
+                      )}
+                      buildingStaircases={(sceneData.staircases ?? []).filter(
+                        (st) => st.buildingId === (activeFloor?.buildingId ?? activeBuildingId)
+                      )}
                       algorithm={pathAlgorithm}
                       noGoZones={noGoZones}
                       placingNoGo={placingNoGoZone}
@@ -11406,7 +12240,7 @@ export const Viewport3D: React.FC = () => {
                         title="Go To Room via GMP Path (auto-opens doors, airlocks & PAL gowning)"
                       >
                         <Route className="w-3 h-3" />
-                        <span>Go To</span>
+                        <span>{t.viewport.goTo}</span>
                         {noGoZones.filter((z) => z.floorId === activeFloorId).length > 0 && (
                           <span className="font-mono text-[9px] text-rose-300 tabular-nums">
                             ·{noGoZones.filter((z) => z.floorId === activeFloorId).length}
@@ -11430,7 +12264,7 @@ export const Viewport3D: React.FC = () => {
                               ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
                               : 'bg-zinc-800 border-zinc-700 text-zinc-400'
                           }`}
-                          title="Toggle Current Room Lighting"
+                          title={t.viewport.toggleLight}
                         >
                           <Lightbulb className="w-3 h-3" />
                         </button>
@@ -11442,7 +12276,7 @@ export const Viewport3D: React.FC = () => {
                           useTwinStore.getState().setScreen('maya-life');
                         }}
                         className="px-2 py-0.5 rounded-lg bg-violet-600/90 hover:bg-violet-500 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
-                        title="Open MAYA Life AI Studio (saves your current game position)"
+                        title={t.toolbar.mayaLife}
                       >
                         <Sparkles className="w-3 h-3" />
                         MAYA
@@ -11459,7 +12293,7 @@ export const Viewport3D: React.FC = () => {
                         type="button"
                         onClick={() => setFirstPersonTabletVisible(false)}
                         className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-                        title="Hide Minimal Pad"
+                        title={t.viewport.hidePad}
                       >
                         <EyeOff className="w-3 h-3" />
                       </button>
@@ -11486,8 +12320,12 @@ export const Viewport3D: React.FC = () => {
                         </div>
                       )}
                       <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400 font-mono tabular-nums">
-                        <span>Pos {fpState.x}, {fpState.z} · Click floor for Path Teleport</span>
-                        <span>{Object.values(openDoorsState).filter(Boolean).length} doors open</span>
+                        <span className="truncate">
+                          Pos {fpState.x}, {fpState.z} · {t.viewport.walkControlsHint}
+                        </span>
+                        <span className="shrink-0">
+                          {Object.values(openDoorsState).filter(Boolean).length} {t.viewport.doorsOpenCount}
+                        </span>
                       </div>
                       {nearbyAssets.length > 0 && (
                         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -11513,7 +12351,7 @@ export const Viewport3D: React.FC = () => {
       })()}
       {/* 5D Cost Estimation Floating Legend & Quick Controls (Zero blur over WebGL) */}
       {fiveDMode && fiveDSummary && !firstPersonMode && (
-        <div className="absolute bottom-3 left-3 z-30 pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#111118]/95 border border-zinc-700/90 shadow-2xl text-[10px] text-zinc-100 max-w-[calc(100%-24px)]">
+        <div className="absolute bottom-3 left-3 z-20 pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#111118] border border-zinc-700/90 shadow-2xl text-[10px] text-zinc-100 max-w-[calc(100%-24px)]">
           <div className="flex items-center gap-1.5 pr-1.5 border-r border-zinc-700/80 font-semibold text-emerald-400 whitespace-nowrap">
             <DollarSign className="w-3.5 h-3.5 shrink-0" />
             <span>5D Cost</span>

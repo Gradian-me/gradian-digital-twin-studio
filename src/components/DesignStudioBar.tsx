@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Building2,
@@ -10,6 +10,7 @@ import {
   Grid3X3,
   GripVertical,
   Hexagon,
+  Keyboard,
   Layers,
   Lightbulb,
   Magnet,
@@ -40,7 +41,7 @@ import { OPENING_DND_MIME, setActiveDraggedOpeningSubtype } from '../utils/openi
 import { LightingDesignerPanel } from './LightingDesignerPanel';
 import { useI18n } from '../store/useI18nStore';
 import { evaluateFacilityCost5D } from '../utils/cost5d';
-import type { MaterialDef } from '../types/twin';
+import type { MaterialDef, StaircaseStyle } from '../types/twin';
 
 type StudioPopover =
   | 'none'
@@ -49,6 +50,7 @@ type StudioPopover =
   | 'wall'
   | 'door'
   | 'window'
+  | 'staircase'
   | 'equipment'
   | 'lighting'
   | 'textures'
@@ -85,6 +87,10 @@ export const DesignStudioBar: React.FC = () => {
   const selectedSpaceTypeId = useTwinStore((s) => s.selectedSpaceTypeId);
   const selectedWallPresetId = useTwinStore((s) => s.selectedWallPresetId);
   const selectedOpeningSubtype = useTwinStore((s) => s.selectedOpeningSubtype);
+  const selectedStaircaseStyle = useTwinStore((s) => s.selectedStaircaseStyle);
+  const selectedStaircaseTargetFloorId = useTwinStore((s) => s.selectedStaircaseTargetFloorId);
+  const selectedStaircaseWidth = useTwinStore((s) => s.selectedStaircaseWidth);
+  const selectedStaircaseLength = useTwinStore((s) => s.selectedStaircaseLength);
   const selectedObjectTemplateId = useTwinStore((s) => s.selectedObjectTemplateId);
   const selectedMaterialId = useTwinStore((s) => s.selectedMaterialId);
   const selected = useTwinStore((s) => s.selected);
@@ -103,6 +109,12 @@ export const DesignStudioBar: React.FC = () => {
   const setSelectedSpaceTypeId = useTwinStore((s) => s.setSelectedSpaceTypeId);
   const setSelectedWallPresetId = useTwinStore((s) => s.setSelectedWallPresetId);
   const setSelectedOpeningSubtype = useTwinStore((s) => s.setSelectedOpeningSubtype);
+  const setSelectedStaircaseStyle = useTwinStore((s) => s.setSelectedStaircaseStyle);
+  const setSelectedStaircaseTargetFloorId = useTwinStore((s) => s.setSelectedStaircaseTargetFloorId);
+  const setSelectedStaircaseDimensions = useTwinStore((s) => s.setSelectedStaircaseDimensions);
+  const reSnapStaircaseToNavMesh = useTwinStore((s) => s.reSnapStaircaseToNavMesh);
+  const deleteStaircase = useTwinStore((s) => s.deleteStaircase);
+  const focusEntity = useTwinStore((s) => s.focusEntity);
   const setSelectedObjectTemplateId = useTwinStore((s) => s.setSelectedObjectTemplateId);
   const setSelectedMaterialId = useTwinStore((s) => s.setSelectedMaterialId);
   const setActiveFloor = useTwinStore((s) => s.setActiveFloor);
@@ -111,7 +123,8 @@ export const DesignStudioBar: React.FC = () => {
   const updateFloor = useTwinStore((s) => s.updateFloor);
   const deleteFloor = useTwinStore((s) => s.deleteFloor);
   const addBuilding = useTwinStore((s) => s.addBuilding);
-  const addSmartRoomFromTemplate = useTwinStore((s) => s.addSmartRoomFromTemplate);
+  const openRoomDimensionsModal = useTwinStore((s) => s.openRoomDimensionsModal);
+  const setShowShortcutsModal = useTwinStore((s) => s.setShowShortcutsModal);
   const updateSnap = useTwinStore((s) => s.updateSnap);
   const setUnitSystem = useTwinStore((s) => s.setUnitSystem);
   const clearMeasure = useTwinStore((s) => s.clearMeasure);
@@ -154,6 +167,25 @@ export const DesignStudioBar: React.FC = () => {
   const [newFloorName, setNewFloorName] = useState('');
   const [newBuildingName, setNewBuildingName] = useState('');
   const textureFileRef = useRef<HTMLInputElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (openPopover === 'none') return;
+    const onDocDown = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenPopover('none');
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPopover('none');
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openPopover]);
 
   const unitSystem = scene.unitSystem;
 
@@ -268,9 +300,12 @@ export const DesignStudioBar: React.FC = () => {
   };
 
   return (
-    <div className="h-11 bg-white dark:bg-[#111117] border-b border-zinc-200 dark:border-zinc-800 px-2 sm:px-3 flex items-center justify-between gap-1.5 z-30 shrink-0 relative">
+    <div
+      ref={barRef}
+      className="min-h-11 py-1 bg-white dark:bg-[#111117] border-b border-zinc-200 dark:border-zinc-800 px-2 sm:px-3 flex flex-wrap items-center justify-between gap-1.5 z-[35] shrink-0 relative"
+    >
       {/* LEFT: Floors + Core Architectural Authoring */}
-      <div className="flex items-center gap-1 min-w-0">
+      <div className="flex flex-wrap items-center gap-1 min-w-0">
         {/* FLOOR & SLAB DESIGNER POPOVER */}
         <div className="relative">
           <button
@@ -294,7 +329,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'floors' && activeFloor && (
-            <div className="absolute left-0 top-full mt-1.5 w-[340px] bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-50 space-y-3">
+            <div className="absolute start-0 top-full mt-1.5 w-[340px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <Building2 className="w-3.5 h-3.5 text-violet-500" />
@@ -518,7 +553,7 @@ export const DesignStudioBar: React.FC = () => {
             }`}
           >
             <MousePointer2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline">Select</span>
+            <span className="hidden xl:inline">{t.studio.selectTool}</span>
           </button>
           {activeTool === 'select' && (
             <>
@@ -537,7 +572,7 @@ export const DesignStudioBar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setTransformMode('rotate')}
-                title="Rotate Gizmo (E)"
+                title="Rotate Gizmo (Q)"
                 className={`h-7 w-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
                   transformMode === 'rotate'
                     ? 'bg-white dark:bg-zinc-800 text-violet-600 dark:text-violet-300 shadow-xs'
@@ -578,7 +613,7 @@ export const DesignStudioBar: React.FC = () => {
             }`}
           >
             <Square className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline">Room</span>
+            <span className="hidden md:inline">{t.studio.rooms}</span>
           </button>
           <button
             type="button"
@@ -594,7 +629,21 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'room' && (
-            <div className="absolute left-0 top-full mt-1.5 w-80 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-50 space-y-2.5">
+            <div className="absolute start-0 top-full mt-1.5 w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  openRoomDimensionsModal({
+                    kind: 'space-type',
+                    templateId: selectedSpaceTypeId,
+                  });
+                  setOpenPopover('none');
+                }}
+                className="w-full h-9 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Ruler className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Room by Dimensions (m / ft)...</span>
+              </button>
               <div className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100 flex items-center justify-between">
                 <span>Draw Room Space Type</span>
                 <span className="text-[10px] text-zinc-400">Drag 2D / 2-click 3D</span>
@@ -622,7 +671,7 @@ export const DesignStudioBar: React.FC = () => {
               </div>
               <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-500 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3" /> 1-Click Smart Room Templates
+                  <Sparkles className="w-3 h-3" /> Smart Room Templates (Set Size)
                 </div>
                 <div className="space-y-1 max-h-32 overflow-y-auto">
                   {SMART_ROOM_TEMPLATES.map((tpl) => (
@@ -630,7 +679,10 @@ export const DesignStudioBar: React.FC = () => {
                       key={tpl.id}
                       type="button"
                       onClick={() => {
-                        addSmartRoomFromTemplate(tpl.id);
+                        openRoomDimensionsModal({
+                          kind: 'smart-room',
+                          templateId: tpl.id,
+                        });
                         setOpenPopover('none');
                       }}
                       className="w-full px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-violet-500/60 hover:bg-violet-500/8 text-left flex items-center justify-between text-[11px] cursor-pointer"
@@ -679,7 +731,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'wall' && (
-            <div className="absolute left-0 top-full mt-1.5 w-72 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-2.5 z-50 space-y-1 max-h-80 overflow-y-auto">
+            <div className="absolute start-0 top-full mt-1.5 w-72 max-w-[calc(100vw-24px)] bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-2.5 z-40 space-y-1 max-h-80 overflow-y-auto">
               <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 Wall Construction Presets
               </div>
@@ -766,7 +818,7 @@ export const DesignStudioBar: React.FC = () => {
             }`}
           >
             <DoorOpen className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">Door</span>
+            <span className="hidden lg:inline">{t.studio.doors}</span>
           </button>
           <button
             type="button"
@@ -782,7 +834,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'door' && (
-            <div className="absolute left-0 top-full mt-1.5 w-76 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-2.5 z-50 space-y-1 max-h-80 overflow-y-auto">
+            <div className="absolute start-0 top-full mt-1.5 w-76 max-w-[calc(100vw-24px)] bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-2.5 z-40 space-y-1 max-h-80 overflow-y-auto">
               <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 Door Types — Click or drag onto a wall
               </div>
@@ -856,7 +908,7 @@ export const DesignStudioBar: React.FC = () => {
             }`}
           >
             <Grid3X3 className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">Window</span>
+            <span className="hidden lg:inline">{t.studio.windows}</span>
           </button>
           <button
             type="button"
@@ -872,7 +924,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'window' && (
-            <div className="absolute left-0 top-full mt-1.5 w-72 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-2.5 z-50 space-y-1">
+            <div className="absolute start-0 top-full mt-1.5 w-72 max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-2.5 z-40 space-y-1">
               <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 Window Types — Click or drag onto a wall
               </div>
@@ -915,6 +967,215 @@ export const DesignStudioBar: React.FC = () => {
           )}
         </div>
 
+        {/* STAIRCASE VERTICAL FLOOR CONNECTOR TOOL (Auto-Snapped to Floor NavMeshes) */}
+        <div className="relative flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTool('place-staircase');
+              setOpenPopover('none');
+            }}
+            title={`${t.staircase.title} (T) — ${t.staircase.placeHint}`}
+            className={`h-8 ps-2 pe-1.5 rounded-s-lg border-y border-s text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+              activeTool === 'place-staircase'
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#181820] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5 shrink-0">
+              <path d="M4 20h4v-4h4v-4h4V8h4V4" />
+              <path d="M4 12l8-8" />
+              <path d="M9 4h3v3" />
+            </svg>
+            <span className="hidden lg:inline">{t.studio.staircase}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => togglePopover('staircase')}
+            aria-label={t.staircase.title}
+            className={`h-8 px-1 rounded-e-lg border text-[11px] flex items-center cursor-pointer transition-colors ${
+              activeTool === 'place-staircase'
+                ? 'border-emerald-500 bg-emerald-700 text-white'
+                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#181820] text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+            }`}
+          >
+            <ChevronDown className="w-3 h-3" />
+          </button>
+
+          {openPopover === 'staircase' && (() => {
+            const otherBuildingFloors = buildingFloors.filter((f) => f.id !== activeFloorId);
+            const effectiveTargetFloorId =
+              selectedStaircaseTargetFloorId && otherBuildingFloors.some((f) => f.id === selectedStaircaseTargetFloorId)
+                ? selectedStaircaseTargetFloorId
+                : otherBuildingFloors[0]?.id ?? '';
+            const floorStairs = (scene.staircases ?? []).filter(
+              (st) => st.fromFloorId === activeFloorId || st.toFloorId === activeFloorId
+            );
+            const styleOptions: { id: StaircaseStyle; label: string }[] = [
+              { id: 'straight', label: t.staircase.styleStraight },
+              { id: 'l-shaped', label: t.staircase.styleLShaped },
+              { id: 'u-shaped', label: t.staircase.styleUShaped },
+              { id: 'spiral', label: t.staircase.styleSpiral },
+              { id: 'cleanroom-core', label: t.staircase.styleFireCore },
+            ];
+            return (
+              <div className="absolute start-0 top-full mt-1.5 w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{t.staircase.title}</div>
+                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400">{t.staircase.subtitle}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover('none')}
+                    className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Connected target floor selector */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    {t.staircase.toFloor}
+                  </div>
+                  {otherBuildingFloors.length === 0 ? (
+                    <div className="text-[11px] text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2 py-1.5">
+                      {t.staircase.noTargetFloor}
+                    </div>
+                  ) : (
+                    <select
+                      value={effectiveTargetFloorId}
+                      onChange={(e) => setSelectedStaircaseTargetFloorId(e.target.value)}
+                      className="w-full h-7 px-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100"
+                    >
+                      {otherBuildingFloors.map((fl) => (
+                        <option key={fl.id} value={fl.id}>
+                          {activeFloor?.code} ↔ {fl.code} — {fl.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {/* Staircase Style grid */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    {t.staircase.style}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {styleOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedStaircaseStyle(opt.id);
+                          setActiveTool('place-staircase');
+                        }}
+                        className={`px-2 py-1.5 rounded-lg border text-start text-[11px] font-medium cursor-pointer transition-colors ${
+                          selectedStaircaseStyle === opt.id
+                            ? 'border-emerald-500 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                            : 'border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Width & Length */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="block">
+                    <span className="text-[10px] text-zinc-500">{t.staircase.width}</span>
+                    <input
+                      type="number"
+                      min={1.0}
+                      max={3.5}
+                      step={0.1}
+                      value={selectedStaircaseWidth}
+                      onChange={(e) => setSelectedStaircaseDimensions({ width: Number(e.target.value) || 1.55 })}
+                      className="w-full h-7 px-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] text-zinc-500">{t.staircase.length}</span>
+                    <input
+                      type="number"
+                      min={2.4}
+                      max={8.0}
+                      step={0.2}
+                      value={selectedStaircaseLength}
+                      onChange={(e) => setSelectedStaircaseDimensions({ length: Number(e.target.value) || 4.4 })}
+                      className="w-full h-7 px-2 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={otherBuildingFloors.length === 0}
+                  onClick={() => {
+                    if (effectiveTargetFloorId) setSelectedStaircaseTargetFloorId(effectiveTargetFloorId);
+                    setActiveTool('place-staircase');
+                    setOpenPopover('none');
+                  }}
+                  className="w-full h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  {t.staircase.placeHint}
+                </button>
+
+                {/* Active Floor Staircases quick list */}
+                {floorStairs.length > 0 && (
+                  <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1 max-h-32 overflow-y-auto">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      {t.panels.staircases} ({floorStairs.length})
+                    </div>
+                    {floorStairs.map((st) => {
+                      const fromCode = scene.floors.find((f) => f.id === st.fromFloorId)?.code ?? st.fromFloorId;
+                      const toCode = scene.floors.find((f) => f.id === st.toFloorId)?.code ?? st.toFloorId;
+                      return (
+                        <div
+                          key={st.id}
+                          className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              focusEntity({ type: 'staircase', id: st.id });
+                              setOpenPopover('none');
+                            }}
+                            className="flex-1 text-start min-w-0 truncate cursor-pointer"
+                          >
+                            <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{st.code}</span>{' '}
+                            <span className="text-zinc-500 font-mono text-[10px]">{fromCode}↔{toCode}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => reSnapStaircaseToNavMesh(st.id)}
+                            title={t.staircase.reSnapNavMesh}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[9.5px] font-mono cursor-pointer"
+                          >
+                            {st.navMeshSnapped ? 'Nav ✓' : 'Snap'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteStaircase(st.id)}
+                            title={t.staircase.deleteStaircase}
+                            className="p-1 rounded text-zinc-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+
         <div className="h-5 w-px bg-zinc-200 dark:bg-zinc-800 mx-0.5 shrink-0" />
 
         {/* EQUIPMENT PLACEMENT PICKER */}
@@ -926,14 +1187,14 @@ export const DesignStudioBar: React.FC = () => {
               setOpenPopover('none');
             }}
             title={`Place Equipment: ${currentObjectTpl?.name ?? ''}`}
-            className={`h-8 pl-2 pr-1.5 rounded-l-lg border-y border-l text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+            className={`h-8 ps-2 pe-1.5 rounded-s-lg border-y border-s text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
               activeTool === 'place-object'
                 ? 'border-violet-500 bg-violet-600 text-white'
                 : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#181820] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
             }`}
           >
             <Box className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline">Equipment</span>
+            <span className="hidden xl:inline">{t.studio.equipment}</span>
           </button>
           <button
             type="button"
@@ -949,7 +1210,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'equipment' && (
-            <div className="absolute left-0 top-full mt-1.5 w-88 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-50 space-y-2">
+            <div className="absolute start-0 top-full mt-1.5 w-88 max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40 space-y-2">
               <div className="flex items-center gap-1.5">
                 <div className="relative flex-1">
                   <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2 top-1/2 -translate-y-1/2" />
@@ -1026,7 +1287,7 @@ export const DesignStudioBar: React.FC = () => {
           }`}
         >
           <Wind className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">HVAC</span>
+          <span className="hidden xl:inline">{t.studio.hvac}</span>
         </button>
 
         {/* 5D COST ESTIMATION VISUALIZER TOGGLE */}
@@ -1089,11 +1350,11 @@ export const DesignStudioBar: React.FC = () => {
             }`}
           >
             <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className="hidden xl:inline">Lights</span>
+            <span className="hidden xl:inline">{t.studio.lights}</span>
           </button>
 
           {openPopover === 'lighting' && (
-            <div className="absolute right-0 xl:left-0 xl:right-auto top-full mt-1.5 w-[340px] sm:w-[360px] max-h-[70vh] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-50">
+            <div className="absolute end-0 top-full mt-1.5 w-[340px] sm:w-[360px] max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                   <Lightbulb className="w-3.5 h-3.5 text-amber-500" /> Room Lighting &amp; Switch Designer
@@ -1131,7 +1392,7 @@ export const DesignStudioBar: React.FC = () => {
               className="w-2.5 h-2.5 rounded-xs border border-white/50 shrink-0"
               style={{ backgroundColor: currentMaterial?.baseColor ?? '#cbd5e1' }}
             />
-            <span className="hidden 2xl:inline">Textures</span>
+            <span className="hidden 2xl:inline">{t.studio.textures}</span>
           </button>
           <button
             type="button"
@@ -1147,7 +1408,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'textures' && (
-            <div className="absolute right-0 xl:left-0 xl:right-auto top-full mt-1.5 w-80 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-50 space-y-2.5">
+            <div className="absolute end-0 top-full mt-1.5 w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Surface Textures &amp; PBR</span>
                 <div className="flex items-center gap-1">
@@ -1251,7 +1512,7 @@ export const DesignStudioBar: React.FC = () => {
           </button>
 
           {openPopover === 'snap' && (
-            <div className="absolute right-0 top-full mt-1.5 w-76 bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-50 space-y-3">
+            <div className="absolute end-0 top-full mt-1.5 w-76 max-w-[calc(100vw-24px)] max-h-[calc(100vh-124px)] overflow-y-auto bg-white dark:bg-[#14141B] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl p-3 z-40 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                   <Magnet className="w-3.5 h-3.5 text-emerald-500" /> Precision Grid &amp; Snapping
@@ -1394,7 +1655,7 @@ export const DesignStudioBar: React.FC = () => {
           }`}
         >
           <Ruler className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Measure</span>
+          <span className="hidden xl:inline">{t.studio.measure}</span>
         </button>
 
         {measurePoints.length > 0 && (
@@ -1413,6 +1674,24 @@ export const DesignStudioBar: React.FC = () => {
             </button>
           </div>
         )}
+
+        {/* CAD KEYBOARD SHORTCUTS CHEAT SHEET */}
+        <button
+          type="button"
+          onClick={() => {
+            setOpenPopover('none');
+            setShowShortcutsModal(true);
+          }}
+          title="CAD Keyboard Shortcuts (?)"
+          aria-label="CAD Keyboard Shortcuts"
+          className="h-8 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#181820] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-violet-500/60 hover:text-violet-600 dark:hover:text-violet-300 flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+        >
+          <Keyboard className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden 2xl:inline">Shortcuts</span>
+          <kbd className="font-mono text-[10px] px-1 rounded bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+            ?
+          </kbd>
+        </button>
       </div>
     </div>
   );

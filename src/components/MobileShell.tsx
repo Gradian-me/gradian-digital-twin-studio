@@ -12,15 +12,18 @@ import {
   Glasses,
   Home,
   Info,
+  Keyboard,
   Layers,
   Moon,
   QrCode,
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Tag,
+  X,
 } from 'lucide-react';
 import { useTwinStore } from '../store/useTwinStore';
 import { useGmpStore } from '../store/useGmpStore';
@@ -62,6 +65,7 @@ export const MobileShell: React.FC = () => {
   const focusEntity = useTwinStore((s) => s.focusEntity);
   const openEntityInfo = useTwinStore((s) => s.openEntityInfo);
   const setShowQuickSearch = useTwinStore((s) => s.setShowQuickSearch);
+  const setShowShortcutsModal = useTwinStore((s) => s.setShowShortcutsModal);
   const complianceByAssetId = useGmpStore((s) => s.complianceByAssetId);
   const sops = useGmpStore((s) => s.sops);
   const openGmpModal = useGmpStore((s) => s.openGmpModal);
@@ -193,14 +197,36 @@ export const MobileShell: React.FC = () => {
     return scene.assets.find((a) => a.id === first.id) ?? null;
   }, [selected, scene.assets]);
 
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [mobileMenuOpen]);
+
   return (
     <div className="flex flex-col h-screen bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 md:hidden">
-      {/* Slim Mobile Top Header */}
-      <header className="h-12 px-3 bg-white dark:bg-[#111114] border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Slim Mobile-First Top Header (z-[45] strictly above Viewport HUDs) */}
+      <header className="relative z-[45] h-13 px-2.5 bg-white dark:bg-[#111114] border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
+            type="button"
             onClick={() => setScreen('hub')}
-            className="p-1.5 rounded-md text-zinc-600 dark:text-zinc-300"
+            className="w-9 h-9 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-zinc-700 dark:text-zinc-200 flex items-center justify-center shrink-0 cursor-pointer"
             aria-label="Project Hub"
           >
             <Home className="w-4 h-4" />
@@ -226,10 +252,10 @@ export const MobileShell: React.FC = () => {
                 setActiveFloor(val);
               }
             }}
-            className="h-7 px-2 text-xs font-medium rounded bg-zinc-100 dark:bg-[#18181C] border border-zinc-200 dark:border-zinc-800 max-w-[162px] truncate"
+            className="h-9 px-2 text-xs font-medium rounded-xl bg-zinc-100 dark:bg-[#18181C] border border-zinc-200 dark:border-zinc-800 min-w-0 flex-1 max-w-[172px] truncate"
           >
-            <option value="__SITE__">SITE · All Buildings</option>
-            <option value="__ALL_FLOORS__">ALL · Building Floors</option>
+            <option value="__SITE__">{t.toolbar.allBuildingsSite}</option>
+            <option value="__ALL_FLOORS__">{t.toolbar.allFloorsBuilding}</option>
             {scene.floors.map((fl) => (
               <option key={fl.id} value={fl.id}>
                 {fl.code} · {fl.name}
@@ -238,121 +264,178 @@ export const MobileShell: React.FC = () => {
           </select>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
+            type="button"
             onClick={() => setShowQuickSearch(true)}
-            className="p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-zinc-600 dark:text-zinc-300"
-            aria-label="Quick Search"
-            title="Quick Search"
+            className="w-9 h-9 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-zinc-600 dark:text-zinc-300 flex items-center justify-center cursor-pointer"
+            aria-label={t.toolbar.searchQuick}
+            title={t.toolbar.searchQuick}
           >
-            <Search className="w-3.5 h-3.5 text-violet-500" />
+            <Search className="w-4 h-4 text-violet-500" />
           </button>
+
           {tab === 'view' && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  setRenderStyle(
-                    renderStyle === 'realistic'
-                      ? 'blueprint-split'
-                      : renderStyle === 'blueprint-split'
-                        ? 'wireframe'
-                        : 'realistic'
-                  )
-                }
-                className={`p-1.5 rounded-xl border transition-colors ${
-                  renderStyle !== 'realistic'
-                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-400'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-zinc-600 dark:text-zinc-300'
-                }`}
-                aria-label="Toggle X-Ray Twin Mode"
-                title={
-                  renderStyle === 'blueprint-split'
-                    ? 'X-Ray Split Active (Tap for Wireframe)'
-                    : renderStyle === 'wireframe'
-                      ? 'X-Ray Wireframe Active (Tap for Realistic)'
-                      : 'Switch to X-Ray Twin'
-                }
-              >
-                <Layers className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (renderStyle !== 'realistic') setRenderStyle('realistic');
-                  toggleLightingMode();
-                }}
-                className={`p-1.5 rounded-xl border transition-colors ${
-                  lightingMode === 'night'
-                    ? 'border-amber-400 bg-amber-500/20 text-amber-400'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-zinc-600 dark:text-zinc-300'
-                }`}
-                aria-label="Toggle Studio & Night Spotlights"
-                title={lightingMode === 'night' ? 'Night Spotlights Active (Tap for Studio Day)' : 'Studio Mode (Tap for Night Spotlights)'}
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (viewMode === '2d') {
-                    setViewMode('3d-perspective');
-                    setTimeout(() => requestXrToggle('vr'), 80);
-                  } else {
-                    requestXrToggle('vr');
-                  }
-                }}
-                className={`p-1.5 rounded-xl border transition-colors ${
-                  vrSessionActive && (vrMode === 'webxr' || vrMode === 'stereo-preview')
-                    ? 'border-cyan-400 bg-cyan-500 text-zinc-950'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-cyan-500'
-                }`}
-                aria-label={t.toolbar.vrMode}
-                title={t.toolbar.vrMode}
-              >
-                <Glasses className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (viewMode === '2d') {
-                    setViewMode('3d-perspective');
-                    setTimeout(() => requestXrToggle('ar'), 80);
-                  } else {
-                    requestXrToggle('ar');
-                  }
-                }}
-                className={`px-1.5 py-1 rounded-xl border text-[10px] font-bold transition-colors ${
-                  vrSessionActive && (vrMode === 'webxr-ar' || vrMode === 'ar-passthrough')
-                    ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-emerald-500'
-                }`}
-                aria-label={t.toolbar.arMode}
-                title={t.toolbar.arMode}
-              >
-                {t.mobile.launchAr}
-              </button>
-              <button
-                onClick={() => setViewMode(viewMode === '2d' ? '3d-perspective' : '2d')}
-                className="px-2 py-1 rounded-xl text-[11px] font-semibold bg-violet-600 hover:bg-violet-500 text-white transition-colors"
-              >
-                {viewMode === '2d' ? t.mobile.switch3d : t.mobile.switch2d}
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setViewMode(viewMode === '2d' ? '3d-perspective' : '2d')}
+              className="h-9 px-2.5 rounded-xl text-xs font-bold bg-violet-600 hover:bg-violet-500 text-white transition-colors cursor-pointer"
+            >
+              {viewMode === '2d' ? t.mobile.switch3d : t.mobile.switch2d}
+            </button>
           )}
-          <LanguageSwitcher variant="compact" className="[&_button]:h-7 [&_button]:px-1.5 [&_button]:rounded-xl" />
-          <button
-            onClick={toggleTheme}
-            className="p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F]"
-            aria-label={t.toolbar.themeToggle}
-            title={t.toolbar.themeToggle}
-          >
-            {theme === 'dark' ? (
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
-            ) : (
-              <Moon className="w-3.5 h-3.5 text-violet-600" />
+
+          {/* Mobile Display, XR, Language & Theme Quick Popover */}
+          <div ref={mobileMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={t.toolbar.more}
+              aria-haspopup="menu"
+              aria-expanded={mobileMenuOpen}
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                mobileMenuOpen || renderStyle !== 'realistic' || vrSessionActive
+                  ? 'border-violet-500 bg-violet-500/15 text-violet-500'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181F] text-zinc-700 dark:text-zinc-200'
+              }`}
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <SlidersHorizontal className="w-4 h-4" />}
+            </button>
+
+            {mobileMenuOpen && (
+              <div
+                role="menu"
+                className="absolute end-0 top-full mt-2 z-50 w-64 max-w-[calc(100vw-20px)] rounded-2xl bg-white dark:bg-[#14141C] border border-zinc-200 dark:border-zinc-800 shadow-2xl p-3 space-y-2.5"
+              >
+                {tab === 'view' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenderStyle(
+                          renderStyle === 'realistic'
+                            ? 'blueprint-split'
+                            : renderStyle === 'blueprint-split'
+                              ? 'wireframe'
+                              : 'realistic'
+                        );
+                      }}
+                      className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        renderStyle !== 'realistic'
+                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-600 dark:text-cyan-300'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#1B1B25] text-zinc-700 dark:text-zinc-200'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span className="truncate">
+                        {renderStyle === 'blueprint-split'
+                          ? 'Split'
+                          : renderStyle === 'wireframe'
+                            ? 'X-Ray'
+                            : 'PBR'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (renderStyle !== 'realistic') setRenderStyle('realistic');
+                        toggleLightingMode();
+                      }}
+                      className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        lightingMode === 'night'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#1B1B25] text-zinc-700 dark:text-zinc-200'
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{lightingMode === 'night' ? 'Night' : 'Studio'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        if (viewMode === '2d') {
+                          setViewMode('3d-perspective');
+                          setTimeout(() => requestXrToggle('vr'), 80);
+                        } else {
+                          requestXrToggle('vr');
+                        }
+                      }}
+                      className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        vrSessionActive && (vrMode === 'webxr' || vrMode === 'stereo-preview')
+                          ? 'border-cyan-400 bg-cyan-500 text-zinc-950'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#1B1B25] text-cyan-600 dark:text-cyan-400'
+                      }`}
+                    >
+                      <Glasses className="w-3.5 h-3.5" />
+                      <span>{t.toolbar.vrMode}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        if (viewMode === '2d') {
+                          setViewMode('3d-perspective');
+                          setTimeout(() => requestXrToggle('ar'), 80);
+                        } else {
+                          requestXrToggle('ar');
+                        }
+                      }}
+                      className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        vrSessionActive && (vrMode === 'webxr-ar' || vrMode === 'ar-passthrough')
+                          ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#1B1B25] text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{t.mobile.launchAr}</span>
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowShortcutsModal(true);
+                  }}
+                  className="w-full h-9 px-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#1B1B25] hover:border-violet-500/60 text-xs font-semibold text-zinc-700 dark:text-zinc-200 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Keyboard className="w-3.5 h-3.5 text-violet-500" />
+                    <span>CAD Shortcuts</span>
+                  </span>
+                  <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800">?</kbd>
+                </button>
+
+                <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+                  <LanguageSwitcher variant="pill" />
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    className="h-9 px-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#1B1B25] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    aria-label={t.toolbar.themeToggle}
+                  >
+                    {theme === 'dark' ? (
+                      <>
+                        <Sun className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Light</span>
+                      </>
+                    ) : (
+                      <>
+                        <Moon className="w-3.5 h-3.5 text-violet-600" />
+                        <span>Dark</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
             )}
-          </button>
+          </div>
+
           <UserAvatarMenu compact />
         </div>
       </header>

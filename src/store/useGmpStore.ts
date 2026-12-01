@@ -96,6 +96,8 @@ interface GmpState {
   focusedLineId: string | null;
   focusedSopId: string | null;
   focusedWikiId: string | null;
+  focusedWorkOrderId: string | null;
+  focusedWorkOrderSubTab: 'inbox' | 'create' | null;
 
   showQrLabelModal: boolean;
   qrLabelTab: QrLabelModalTab;
@@ -168,6 +170,8 @@ interface GmpState {
     lineId?: string | null;
     sopId?: string | null;
     wikiId?: string | null;
+    workOrderId?: string | null;
+    workOrderSubTab?: 'inbox' | 'create' | null;
   }) => void;
   closeGmpModal: () => void;
   setGmpTab: (tab: GmpModalTab) => void;
@@ -713,6 +717,8 @@ export const useGmpStore = create<GmpState>((set, get) => {
     focusedLineId: productionLines[0]?.id ?? null,
     focusedSopId: null,
     focusedWikiId: null,
+    focusedWorkOrderId: null,
+    focusedWorkOrderSubTab: null,
 
     showQrLabelModal: false,
     qrLabelTab: 'scanner',
@@ -1317,6 +1323,10 @@ export const useGmpStore = create<GmpState>((set, get) => {
         focusedLineId: opts?.lineId !== undefined ? opts.lineId : s.focusedLineId,
         focusedSopId: opts?.sopId !== undefined ? opts.sopId : s.focusedSopId,
         focusedWikiId: opts?.wikiId !== undefined ? opts.wikiId : s.focusedWikiId,
+        focusedWorkOrderId:
+          opts?.workOrderId !== undefined ? opts.workOrderId : null,
+        focusedWorkOrderSubTab:
+          opts?.workOrderSubTab !== undefined ? opts.workOrderSubTab : null,
       }));
     },
 

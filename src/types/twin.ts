@@ -29,12 +29,47 @@ export type ToolMode =
   | 'draw-wall'
   | 'place-door'
   | 'place-window'
+  | 'place-staircase'
   | 'place-object'
   | 'measure'
   | 'paint-material'
   | 'draw-flow'
   | 'place-camera'
   | 'calibrate-ref';
+
+export type StaircaseStyle =
+  | 'straight'
+  | 'l-shaped'
+  | 'u-shaped'
+  | 'spiral'
+  | 'cleanroom-core';
+
+export interface StaircaseLandingPoint {
+  x: number;
+  z: number;
+}
+
+export interface Staircase {
+  id: string;
+  code: string;
+  name: string;
+  buildingId: string;
+  fromFloorId: string;
+  toFloorId: string;
+  x: number;
+  z: number;
+  width: number;
+  length: number;
+  rotationY: number;
+  style: StaircaseStyle;
+  stepCount: number;
+  handrails: boolean;
+  fireRated: boolean;
+  bottomLanding: StaircaseLandingPoint;
+  topLanding: StaircaseLandingPoint;
+  navMeshSnapped?: boolean;
+  layerId?: string;
+}
 
 export type TransformMode = 'translate' | 'rotate' | 'scale';
 
@@ -1092,6 +1127,7 @@ export interface DigitalTwinScene {
   zones: Zone[];
   walls: Wall[];
   openings: Opening[];
+  staircases?: Staircase[];
   assets: SpatialAsset[];
   cameras: SceneCamera[];
   references: ReferencePlan[];

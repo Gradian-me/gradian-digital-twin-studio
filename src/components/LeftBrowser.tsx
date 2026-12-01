@@ -42,6 +42,7 @@ import { OPENING_DND_MIME, setActiveDraggedOpeningSubtype } from '../utils/openi
 import { formatArea, formatLength } from '../utils/spatial';
 import type { EquipmentCategory, SpaceCategory } from '../types/twin';
 import { VirtualList } from './VirtualList';
+import { useI18n } from '../store/useI18nStore';
 
 type AssetPanelMode = 'placed' | 'catalog';
 type ElementTypeFilter = 'all' | 'asset' | 'room' | 'wall' | 'opening' | 'camera';
@@ -93,7 +94,7 @@ export const LeftBrowser: React.FC = () => {
   const addFloor = useTwinStore((s) => s.addFloor);
   const addBuilding = useTwinStore((s) => s.addBuilding);
   const addRoom = useTwinStore((s) => s.addRoom);
-  const addSmartRoomFromTemplate = useTwinStore((s) => s.addSmartRoomFromTemplate);
+  const openRoomDimensionsModal = useTwinStore((s) => s.openRoomDimensionsModal);
   const addAsset = useTwinStore((s) => s.addAsset);
   const updateLayer = useTwinStore((s) => s.updateLayer);
   const addLayer = useTwinStore((s) => s.addLayer);
@@ -119,6 +120,7 @@ export const LeftBrowser: React.FC = () => {
   const setShowHvacOverlay = useTwinStore((s) => s.setShowHvacOverlay);
   const showFmeaIndicators = useTwinStore((s) => s.showFmeaIndicators);
   const openEntityInfo = useTwinStore((s) => s.openEntityInfo);
+  const { t: i18n } = useI18n();
 
   const riskIncidents = useRiskIncidentStore((s) => s.incidents);
   const openRiskModal = useRiskIncidentStore((s) => s.openRiskModal);
@@ -543,11 +545,11 @@ export const LeftBrowser: React.FC = () => {
   };
 
   const tabs: { id: LeftPanelTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'hierarchy', label: 'Tree', icon: <FolderTree className="w-3.5 h-3.5" /> },
-    { id: 'spaces', label: 'Spaces', icon: <Grid2X2 className="w-3.5 h-3.5" /> },
-    { id: 'objects', label: 'Assets', icon: <Box className="w-3.5 h-3.5" /> },
-    { id: 'layers', label: 'Layers', icon: <Layers className="w-3.5 h-3.5" /> },
-    { id: 'references', label: 'Plans', icon: <FileImage className="w-3.5 h-3.5" /> },
+    { id: 'hierarchy', label: i18n.panels.hierarchy, icon: <FolderTree className="w-3.5 h-3.5" /> },
+    { id: 'spaces', label: i18n.panels.spaces, icon: <Grid2X2 className="w-3.5 h-3.5" /> },
+    { id: 'objects', label: i18n.panels.objects, icon: <Box className="w-3.5 h-3.5" /> },
+    { id: 'layers', label: i18n.panels.layers, icon: <Layers className="w-3.5 h-3.5" /> },
+    { id: 'references', label: i18n.panels.references, icon: <FileImage className="w-3.5 h-3.5" /> },
   ];
 
   const toggleBuildingAccordion = (bldgId: string) => {
@@ -717,20 +719,12 @@ export const LeftBrowser: React.FC = () => {
       {(leftTab === 'hierarchy' || leftTab === 'spaces' || leftTab === 'objects') && (
         <div className="p-2.5 border-b border-zinc-200 dark:border-zinc-800">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                leftTab === 'hierarchy'
-                  ? 'Filter buildings, rooms, assets...'
-                  : leftTab === 'spaces'
-                    ? 'Search 60+ GMP space types...'
-                    : assetPanelMode === 'placed'
-                      ? 'Locate equipment, rooms, walls, doors...'
-                      : 'Search catalog bioreactors, HPLC, racks...'
-              }
-              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md bg-zinc-100 dark:bg-[#18181C] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-violet-500"
+              placeholder={i18n.common.searchPlaceholder}
+              className="w-full ps-8 pe-7 py-1.5 text-xs rounded-md bg-zinc-100 dark:bg-[#18181C] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-violet-500"
             />
             {search.length > 0 && (
               <button
@@ -1042,6 +1036,45 @@ export const LeftBrowser: React.FC = () => {
                                     </div>
                                   );
                                 })}
+                                {(scene.staircases ?? [])
+                                  .filter(
+                                    (st) =>
+                                      (st.fromFloorId === fl.id || st.toFloorId === fl.id) &&
+                                      (!q ||
+                                        st.name.toLowerCase().includes(q) ||
+                                        st.code.toLowerCase().includes(q))
+                                  )
+                                  .map((st) => {
+                                    const stSel = selected.some(
+                                      (s) => s.type === 'staircase' && s.id === st.id
+                                    );
+                                    const otherFlId =
+                                      st.fromFloorId === fl.id ? st.toFloorId : st.fromFloorId;
+                                    const otherFl = scene.floors.find((f) => f.id === otherFlId);
+                                    return (
+                                      <button
+                                        key={`st-${fl.id}-${st.id}`}
+                                        type="button"
+                                        onClick={() => focusEntity({ type: 'staircase', id: st.id })}
+                                        className={`w-full text-start flex items-center justify-between gap-1 px-2 py-1 rounded text-[11px] cursor-pointer ${
+                                          stSel
+                                            ? 'bg-emerald-600 text-white'
+                                            : 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/8 hover:bg-emerald-500/15'
+                                        }`}
+                                      >
+                                        <span className="truncate font-medium">
+                                          {st.code} · {st.name}
+                                        </span>
+                                        <span
+                                          className={`font-mono text-[9.5px] shrink-0 ${
+                                            stSel ? 'text-emerald-100' : 'text-emerald-600 dark:text-emerald-400'
+                                          }`}
+                                        >
+                                          ↔ {otherFl?.code ?? '?'}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
                               </div>
                             )}
                           </div>
@@ -1085,6 +1118,23 @@ export const LeftBrowser: React.FC = () => {
                 Space Types ({allSpaceTypes.length})
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                openRoomDimensionsModal({
+                  kind: spacesSubTab === 'smart' ? 'smart-room' : 'space-type',
+                  templateId:
+                    spacesSubTab === 'smart'
+                      ? SMART_ROOM_TEMPLATES[0].id
+                      : selectedSpaceTypeId,
+                })
+              }
+              className="w-full py-1.5 px-2.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-600 hover:text-white text-violet-700 dark:text-violet-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Add Room with Dimensions (m / ft)</span>
+            </button>
 
             {spacesSubTab === 'types' && (
               <div className="flex items-center gap-1.5">
@@ -1170,11 +1220,16 @@ export const LeftBrowser: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => addSmartRoomFromTemplate(tpl.id)}
+                    onClick={() =>
+                      openRoomDimensionsModal({
+                        kind: 'smart-room',
+                        templateId: tpl.id,
+                      })
+                    }
                     className="w-full py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Drop on Floor
+                    Import with Dimensions
                   </button>
                 </div>
               ))}
@@ -1280,12 +1335,15 @@ export const LeftBrowser: React.FC = () => {
                     </button>
                     <button
                       onClick={() => {
-                        addRoom(2, 2, sp.defaultWidth, sp.defaultDepth, sp.id, sp.name);
+                        openRoomDimensionsModal({
+                          kind: 'space-type',
+                          templateId: sp.id,
+                        });
                       }}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-[#22222C]"
-                      title="Insert room with default dimensions"
+                      className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-[#22222C] cursor-pointer"
+                      title="Set room dimensions before inserting"
                     >
-                      Quick Add
+                      Add Size…
                     </button>
                   </div>
                 </div>

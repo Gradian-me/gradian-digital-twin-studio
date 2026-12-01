@@ -82,16 +82,44 @@ export interface TranslationDictionary {
     design: string;
     view: string;
     tools: string;
+    cadToolsTitle: string;
+    select: string;
+    room: string;
+    wall: string;
+    door: string;
+    window: string;
+    staircase: string;
+    equipment: string;
+    paint: string;
+    flowRoute: string;
+    camera: string;
+    measure: string;
+    allBuildingsSite: string;
+    allFloorsBuilding: string;
+    searchQuick: string;
     mode2d: string;
     mode3d: string;
     modeOrtho: string;
     modeSplit: string;
+    viewPresets: string;
+    heatmap: string;
+    sectionCut: string;
+    floorDecomp: string;
+    nightMode: string;
+    dayMode: string;
+    navMeshOverlay: string;
+    flowsOverlay: string;
+    undo: string;
+    redo: string;
     walkthrough: string;
     vrMode: string;
     arMode: string;
     exitVr: string;
     exitAr: string;
     saveValidate: string;
+    autoSaveOn: string;
+    autoSaveOff: string;
+    voiceCommand: string;
     mayaAi: string;
     mayaLife: string;
     telemetry: string;
@@ -100,7 +128,125 @@ export interface TranslationDictionary {
     cadOcr: string;
     qrScanner: string;
     more: string;
+    moreTitle: string;
     themeToggle: string;
+    studiosSection: string;
+    gmpSection: string;
+    securitySection: string;
+    aiFloorPlanner: string;
+    modelsGallery: string;
+    camerasPanel: string;
+    rackDesigner: string;
+    xrStudio: string;
+    auditTrail: string;
+    riskHeatmap: string;
+    assetPdf: string;
+    productionLines: string;
+    predictiveForecast: string;
+    gmpWorkflows: string;
+    workOrders: string;
+    complianceCalendar: string;
+    sopsWiki: string;
+    qrDesigner: string;
+    miniMap: string;
+    aclRoles: string;
+    autoSaveIdle: string;
+    saveCloud: string;
+    signInSync: string;
+    syncing: string;
+    captureSnapshot: string;
+    exportReport: string;
+    units: string;
+    lightTheme: string;
+    darkTheme: string;
+    restorePanels: string;
+    focusViewport: string;
+  };
+  studio: {
+    floors: string;
+    rooms: string;
+    walls: string;
+    doors: string;
+    windows: string;
+    staircase: string;
+    equipment: string;
+    hvac: string;
+    lights: string;
+    textures: string;
+    snap: string;
+    measure: string;
+    detectSpaces: string;
+    selectTool: string;
+    move: string;
+    rotate: string;
+    scale: string;
+    paint: string;
+    clearMeasure: string;
+    grid: string;
+    snapOn: string;
+    snapOff: string;
+  };
+  staircase: {
+    title: string;
+    subtitle: string;
+    placeHint: string;
+    style: string;
+    styleStraight: string;
+    styleLShaped: string;
+    styleUShaped: string;
+    styleSpiral: string;
+    styleFireCore: string;
+    fromFloor: string;
+    toFloor: string;
+    width: string;
+    length: string;
+    steps: string;
+    rotation: string;
+    handrails: string;
+    fireRated: string;
+    navMeshSnapped: string;
+    navMeshPending: string;
+    reSnapNavMesh: string;
+    deleteStaircase: string;
+    climbTo: string;
+    descendTo: string;
+    takeStairs: string;
+    multiFloorRoute: string;
+    noTargetFloor: string;
+    placedToast: string;
+    allBuildingFloors: string;
+    currentFloorTag: string;
+    otherFloorTag: string;
+  };
+  panels: {
+    hierarchy: string;
+    spaces: string;
+    objects: string;
+    layers: string;
+    references: string;
+    properties: string;
+    materials: string;
+    cameras: string;
+    analytics: string;
+    flows: string;
+    validation: string;
+    copilot: string;
+    schema: string;
+    sceneDock: string;
+    xray: string;
+    sensors: string;
+    fmea: string;
+    staircases: string;
+    timeline: string;
+    playback: string;
+    today: string;
+    noSelection: string;
+    selectPrompt: string;
+    nameLabel: string;
+    codeLabel: string;
+    dimensions: string;
+    position: string;
+    deleteLabel: string;
   };
   mobile: {
     explore: string;
@@ -129,6 +275,15 @@ export interface TranslationDictionary {
     hidePad: string;
     showPad: string;
     goTo: string;
+    guide: string;
+    here: string;
+    destinations: string;
+    routingNoGo: string;
+    gmpPath: string;
+    shortestPath: string;
+    uncongestedPath: string;
+    walkControlsHint: string;
+    doorsOpenCount: string;
     openDoor: string;
     closeDoor: string;
     toggleLight: string;
@@ -333,25 +488,171 @@ const EN: TranslationDictionary = {
     design: 'Design',
     view: 'View',
     tools: 'Tools',
+    cadToolsTitle: 'Authoring & CAD Tools',
+    select: 'Select',
+    room: 'Room',
+    wall: 'Wall',
+    door: 'Door',
+    window: 'Window',
+    staircase: 'Staircase',
+    equipment: 'Equipment',
+    paint: 'Paint',
+    flowRoute: 'Flow Route',
+    camera: 'Camera',
+    measure: 'Measure',
+    allBuildingsSite: 'All Buildings (Site)',
+    allFloorsBuilding: 'All Floors (Building)',
+    searchQuick: 'Quick Search',
     mode2d: '2D',
     mode3d: '3D',
     modeOrtho: 'Ortho',
     modeSplit: 'Split',
+    viewPresets: 'View Presets',
+    heatmap: '3D Environmental Heatmap',
+    sectionCut: 'Section Cut',
+    floorDecomp: 'Floor Decomposition',
+    nightMode: 'Night Mode',
+    dayMode: 'Day Mode',
+    navMeshOverlay: 'Walkable NavMesh',
+    flowsOverlay: 'Material & GMP Flows',
+    undo: 'Undo',
+    redo: 'Redo',
     walkthrough: 'Character Walkthrough',
     vrMode: 'WebXR VR Walkthrough',
     arMode: 'WebXR AR Mode',
     exitVr: 'Exit VR',
     exitAr: 'Exit AR',
     saveValidate: 'Save & Validate',
+    autoSaveOn: 'Auto-save ON',
+    autoSaveOff: 'Auto-save OFF',
+    voiceCommand: 'Global Voice Command ("Maya, ...")',
     mayaAi: 'Maya AI',
     mayaLife: 'MAYA Life',
-    telemetry: 'Telemetry',
-    gmpOps: 'GMP Ops',
-    scheduling: 'Schedule',
+    telemetry: 'Live Telemetry',
+    gmpOps: 'GMP Operations',
+    scheduling: 'Resource Scheduling',
     cadOcr: 'CAD / SVG OCR',
     qrScanner: 'QR Scanner',
     more: 'More Tools',
+    moreTitle: 'More Studios, Export & Settings',
     themeToggle: 'Toggle Theme',
+    studiosSection: 'Studios & Libraries',
+    gmpSection: 'GMP Operations & Labels',
+    securitySection: 'Security, Project & Sync',
+    aiFloorPlanner: 'AI Floor Planner Playground',
+    modelsGallery: '3D Models Gallery (80+ PBR)',
+    camerasPanel: 'Cameras & LiveCam Panel',
+    rackDesigner: '42U IT / Network Rack Designer',
+    xrStudio: 'AR Surface Detection / VR Stereo',
+    auditTrail: '21 CFR Part 11 Audit Trail',
+    riskHeatmap: 'Facility Risk Heatmap (S×O)',
+    assetPdf: 'Asset FMEA & GMP PDF Report',
+    productionLines: 'Production Line Eligibility',
+    predictiveForecast: 'Predictive Failure Forecast',
+    gmpWorkflows: 'GMP Workflows & E-Sign',
+    workOrders: 'Work Orders & Cron Jobs',
+    complianceCalendar: 'Compliance & Service Calendar',
+    sopsWiki: 'SOPs, Records & Troubleshoot Wiki',
+    qrDesigner: 'QR Scanner & Label Designer',
+    miniMap: 'Draggable Birds-Eye Mini-Map',
+    aclRoles: 'ACL, Roles & User Grouping',
+    autoSaveIdle: 'Auto-save (60s idle)',
+    saveCloud: 'Save to Cloud Workspace',
+    signInSync: 'Sign In with Google to Sync',
+    syncing: 'Syncing...',
+    captureSnapshot: 'Capture Revision Snapshot',
+    exportReport: 'Export GLB / JSON / Report',
+    units: 'Units',
+    lightTheme: 'Switch to Light Theme',
+    darkTheme: 'Switch to Dark Charcoal',
+    restorePanels: 'Restore Side Panels',
+    focusViewport: 'Focus Full Viewport',
+  },
+  studio: {
+    floors: 'Floors',
+    rooms: 'Room',
+    walls: 'Wall',
+    doors: 'Door',
+    windows: 'Window',
+    staircase: 'Stairs',
+    equipment: 'Equipment',
+    hvac: 'HVAC',
+    lights: 'Lights',
+    textures: 'Materials',
+    snap: 'Snap',
+    measure: 'Measure',
+    detectSpaces: 'Detect Rooms',
+    selectTool: 'Select',
+    move: 'Move',
+    rotate: 'Rotate',
+    scale: 'Scale',
+    paint: 'Paint',
+    clearMeasure: 'Clear',
+    grid: 'Grid',
+    snapOn: 'Snap ON',
+    snapOff: 'Snap OFF',
+  },
+  staircase: {
+    title: 'Staircase & Floor Connector',
+    subtitle: 'Place vertical transitions snapped to both floor NavMeshes',
+    placeHint: 'Click 2D plan or 3D floor to place — auto-snaps landings to NavMesh',
+    style: 'Staircase Style',
+    styleStraight: 'Straight Run',
+    styleLShaped: 'L-Shaped Turn',
+    styleUShaped: 'U-Shaped Switchback',
+    styleSpiral: 'Spiral Core',
+    styleFireCore: 'Fire-Rated GMP Core',
+    fromFloor: 'Lower Floor',
+    toFloor: 'Connected Floor',
+    width: 'Width (m)',
+    length: 'Run Length (m)',
+    steps: 'Step Count',
+    rotation: 'Rotation (°)',
+    handrails: 'Safety Handrails',
+    fireRated: 'Fire-Rated Enclosure',
+    navMeshSnapped: 'NavMesh Snapped',
+    navMeshPending: 'Needs Snap',
+    reSnapNavMesh: 'Re-Snap to NavMeshes',
+    deleteStaircase: 'Delete Staircase',
+    climbTo: 'Climb to',
+    descendTo: 'Descend to',
+    takeStairs: 'Take Stairs',
+    multiFloorRoute: 'Multi-Floor Stair Route',
+    noTargetFloor: 'Add another floor to this building first',
+    placedToast: 'Staircase placed and snapped to floor NavMeshes',
+    allBuildingFloors: 'All Building Floors',
+    currentFloorTag: 'This Floor',
+    otherFloorTag: 'Via Stairs',
+  },
+  panels: {
+    hierarchy: 'Tree',
+    spaces: 'Spaces',
+    objects: 'Objects',
+    layers: 'Layers',
+    references: 'Plans',
+    properties: 'Properties',
+    materials: 'Materials',
+    cameras: 'Cameras',
+    analytics: 'Analytics',
+    flows: 'Flows',
+    validation: 'Checks',
+    copilot: 'Copilot',
+    schema: 'Schema',
+    sceneDock: 'Scene Dock',
+    xray: 'X-Ray',
+    sensors: 'Sensors',
+    fmea: 'FMEA',
+    staircases: 'Staircases',
+    timeline: '4D Timeline',
+    playback: 'Playback',
+    today: 'Today',
+    noSelection: 'Nothing selected',
+    selectPrompt: 'Click a room, wall, door, staircase, or asset to inspect and edit.',
+    nameLabel: 'Name',
+    codeLabel: 'Code',
+    dimensions: 'Dimensions',
+    position: 'Position',
+    deleteLabel: 'Delete',
   },
   mobile: {
     explore: 'Explore',
@@ -380,6 +681,15 @@ const EN: TranslationDictionary = {
     hidePad: 'Hide Pad',
     showPad: 'Show Pad',
     goTo: 'Go To',
+    guide: 'Guide',
+    here: 'Here',
+    destinations: 'Destinations',
+    routingNoGo: 'Routing & No-Go',
+    gmpPath: 'GMP Path',
+    shortestPath: 'Shortest',
+    uncongestedPath: 'Uncongested',
+    walkControlsHint: 'WASD / Joystick to walk · Use Go To for multi-floor routes',
+    doorsOpenCount: 'doors open',
     openDoor: 'Open Door',
     closeDoor: 'Close Door',
     toggleLight: 'Toggle Light',
@@ -584,16 +894,44 @@ const FA: TranslationDictionary = {
     design: 'طراحی',
     view: 'نمایش',
     tools: 'ابزارها',
+    cadToolsTitle: 'ابزارهای طراحی و CAD',
+    select: 'انتخاب',
+    room: 'اتاق',
+    wall: 'دیوار',
+    door: 'در',
+    window: 'پنجره',
+    staircase: 'راه‌پله',
+    equipment: 'تجهیزات',
+    paint: 'متریال',
+    flowRoute: 'مسیر جریان',
+    camera: 'دوربین',
+    measure: 'اندازه‌گیری',
+    allBuildingsSite: 'همه ساختمان‌ها (کل سایت)',
+    allFloorsBuilding: 'همه طبقات (ساختمان)',
+    searchQuick: 'جستجوی سریع',
     mode2d: '۲بعدی',
     mode3d: '۳بعدی',
     modeOrtho: 'ارتو',
     modeSplit: 'دوتایی',
+    viewPresets: 'زوایای دوربین',
+    heatmap: 'نقشه حرارتی زنده سه‌بعدی',
+    sectionCut: 'برش مقطعی سه‌بعدی',
+    floorDecomp: 'تفکیک طبقات',
+    nightMode: 'حالت شب',
+    dayMode: 'حالت روز',
+    navMeshOverlay: 'شبکه مسیر مجاز (NavMesh)',
+    flowsOverlay: 'جریان‌های GMP و مواد',
+    undo: 'بازگشت (Undo)',
+    redo: 'انجام مجدد (Redo)',
     walkthrough: 'پیاده‌روی در دوقلوی دیجیتال',
     vrMode: 'حالت واقعیت مجازی (WebXR VR)',
     arMode: 'حالت واقعیت افزوده (WebXR AR)',
     exitVr: 'خروج از VR',
     exitAr: 'خروج از AR',
     saveValidate: 'ذخیره و اعتبارسنجی',
+    autoSaveOn: 'ذخیره خودکار روشن',
+    autoSaveOff: 'ذخیره خودکار خاموش',
+    voiceCommand: 'فرمان صوتی سراسری («مایا، ...»)',
     mayaAi: 'هوش مصنوعی مایا',
     mayaLife: 'استودیو مایا',
     telemetry: 'تله‌متری زنده',
@@ -602,7 +940,125 @@ const FA: TranslationDictionary = {
     cadOcr: 'تبدیل نقشه CAD/SVG',
     qrScanner: 'اسکنر QR',
     more: 'ابزارهای بیشتر',
+    moreTitle: 'استودیوها، خروجی و تنظیمات',
     themeToggle: 'تغییر پوسته',
+    studiosSection: 'استودیوها و کتابخانه‌ها',
+    gmpSection: 'عملیات GMP و برچسب‌ها',
+    securitySection: 'امنیت، پروژه و همگام‌سازی',
+    aiFloorPlanner: 'طراح هوشمند نقشه با AI',
+    modelsGallery: 'گالری مدل‌های سه‌بعدی (+۸۰ مدل)',
+    camerasPanel: 'پنل دوربین‌ها و نظارت زنده',
+    rackDesigner: 'طراح رک شبکه و سرور ۴۲U',
+    xrStudio: 'تشخیص سطح AR و نمای دوچشمی VR',
+    auditTrail: 'گزارش ممیزی 21 CFR Part 11',
+    riskHeatmap: 'نقشه حرارتی ریسک سایت (S×O)',
+    assetPdf: 'گزارش PDF تحلیل FMEA تجهیزات',
+    productionLines: 'صلاحیت خطوط تولید',
+    predictiveForecast: 'پیش‌بینی خرابی هوشمند',
+    gmpWorkflows: 'گردش‌کار GMP و امضای الکترونیک',
+    workOrders: 'دستور کارها و نگهداری دوره‌ای',
+    complianceCalendar: 'تقویم انطباق و سرویس‌ها',
+    sopsWiki: 'دستورالعمل‌ها (SOP) و دانشنامه',
+    qrDesigner: 'اسکنر QR و طراح برچسب',
+    miniMap: 'نقشه کوچک شناور (Mini-Map)',
+    aclRoles: 'سطوح دسترسی، نقش‌ها و کاربران',
+    autoSaveIdle: 'ذخیره خودکار (۶۰ ثانیه بیکاری)',
+    saveCloud: 'ذخیره در فضای ابری',
+    signInSync: 'ورود با گوگل برای همگام‌سازی',
+    syncing: 'در حال همگام‌سازی...',
+    captureSnapshot: 'ثبت نسخه پشتیبان (Snapshot)',
+    exportReport: 'خروجی GLB / JSON / گزارش',
+    units: 'واحد اندازه‌گیری',
+    lightTheme: 'تغییر به پوسته روشن',
+    darkTheme: 'تغییر به پوسته تیره',
+    restorePanels: 'بازگردانی پنل‌های کناری',
+    focusViewport: 'نمای تمام‌صفحه مدل',
+  },
+  studio: {
+    floors: 'طبقات',
+    rooms: 'اتاق',
+    walls: 'دیوار',
+    doors: 'در',
+    windows: 'پنجره',
+    staircase: 'راه‌پله',
+    equipment: 'تجهیزات',
+    hvac: 'تهویه',
+    lights: 'روشنایی',
+    textures: 'متریال',
+    snap: 'اسنپ',
+    measure: 'متر',
+    detectSpaces: 'تشخیص اتاق',
+    selectTool: 'انتخاب',
+    move: 'جابه‌جایی',
+    rotate: 'چرخش',
+    scale: 'مقیاس',
+    paint: 'رنگ‌آمیزی',
+    clearMeasure: 'پاک‌سازی',
+    grid: 'شبکه',
+    snapOn: 'اسنپ روشن',
+    snapOff: 'اسنپ خاموش',
+  },
+  staircase: {
+    title: 'راه‌پله و اتصال طبقات',
+    subtitle: 'قراردهی اتصال عمودی با اسنپ خودکار روی شبکه NavMesh هر دو طبقه',
+    placeHint: 'روی نقشه ۲بعدی یا کف ۳بعدی کلیک کنید — پاگردها خودکار به NavMesh متصل می‌شوند',
+    style: 'نوع راه‌پله',
+    styleStraight: 'مستقیم (یک‌طرفه)',
+    styleLShaped: 'ال‌شکل (L-Shaped)',
+    styleUShaped: 'دوطرفه (U-Shaped)',
+    styleSpiral: 'مارپیچ (Spiral)',
+    styleFireCore: 'پله فرار ضدحریق GMP',
+    fromFloor: 'طبقه مبدا',
+    toFloor: 'طبقه متصل',
+    width: 'عرض (متر)',
+    length: 'طول مسیر (متر)',
+    steps: 'تعداد پله',
+    rotation: 'زاویه چرخش (°)',
+    handrails: 'نرده ایمنی',
+    fireRated: 'محفظه ضدحریق',
+    navMeshSnapped: 'متصل به NavMesh',
+    navMeshPending: 'نیازمند اسنپ',
+    reSnapNavMesh: 'اسنپ مجدد به NavMesh طبقات',
+    deleteStaircase: 'حذف راه‌پله',
+    climbTo: 'بالا رفتن به',
+    descendTo: 'پایین آمدن به',
+    takeStairs: 'عبور از راه‌پله',
+    multiFloorRoute: 'مسیر چندطبقه با راه‌پله',
+    noTargetFloor: 'ابتدا طبقه دیگری به این ساختمان اضافه کنید',
+    placedToast: 'راه‌پله قرار گرفت و روی NavMesh طبقات اسنپ شد',
+    allBuildingFloors: 'همه طبقات ساختمان',
+    currentFloorTag: 'طبقه فعلی',
+    otherFloorTag: 'از طریق پله',
+  },
+  panels: {
+    hierarchy: 'ساختار',
+    spaces: 'فضاها',
+    objects: 'تجهیزات',
+    layers: 'لایه‌ها',
+    references: 'نقشه‌ها',
+    properties: 'مشخصات',
+    materials: 'متریال',
+    cameras: 'دوربین‌ها',
+    analytics: 'تحلیل',
+    flows: 'جریان‌ها',
+    validation: 'بررسی‌ها',
+    copilot: 'دستیار',
+    schema: 'ساختار داده',
+    sceneDock: 'نوار صحنه',
+    xray: 'ایکس‌ری',
+    sensors: 'سنسورها',
+    fmea: 'ریسک FMEA',
+    staircases: 'راه‌پله‌ها',
+    timeline: 'زمان‌بندی ۴بعدی',
+    playback: 'پخش',
+    today: 'امروز',
+    noSelection: 'موردی انتخاب نشده',
+    selectPrompt: 'برای ویرایش، روی یک اتاق، دیوار، در، راه‌پله یا تجهیز کلیک کنید.',
+    nameLabel: 'نام',
+    codeLabel: 'کد',
+    dimensions: 'ابعاد',
+    position: 'موقعیت',
+    deleteLabel: 'حذف',
   },
   mobile: {
     explore: 'کاوش',
@@ -628,9 +1084,18 @@ const FA: TranslationDictionary = {
     gownOn: 'لباس اتاق تمیز فعال',
     gownOff: 'یونیفرم استاندارد',
     navMesh: 'مسیر مجاز',
-    hidePad: 'مخفی‌سازی جوی‌استیک',
-    showPad: 'نمایش جوی‌استیک',
+    hidePad: 'مخفی‌سازی پنل',
+    showPad: 'نمایش پنل',
     goTo: 'مسیریابی به',
+    guide: 'راهنما',
+    here: 'اینجا',
+    destinations: 'مقصدها',
+    routingNoGo: 'مسیریابی و نواحی ممنوعه',
+    gmpPath: 'مسیر GMP',
+    shortestPath: 'کوتاه‌ترین',
+    uncongestedPath: 'کم‌تردد',
+    walkControlsHint: 'حرکت با WASD یا جوی‌استیک · از «مسیریابی به» برای رفتن به طبقات و اتاق‌ها استفاده کنید',
+    doorsOpenCount: 'درِ باز',
     openDoor: 'باز کردن در',
     closeDoor: 'بستن در',
     toggleLight: 'روشن/خاموش چراغ',
@@ -815,6 +1280,9 @@ export function registerLanguage(
   TRANSLATIONS[descriptor.code] = {
     common: { ...EN.common, ...(partialDict.common ?? {}) },
     toolbar: { ...EN.toolbar, ...(partialDict.toolbar ?? {}) },
+    studio: { ...EN.studio, ...(partialDict.studio ?? {}) },
+    staircase: { ...EN.staircase, ...(partialDict.staircase ?? {}) },
+    panels: { ...EN.panels, ...(partialDict.panels ?? {}) },
     mobile: { ...EN.mobile, ...(partialDict.mobile ?? {}) },
     viewport: { ...EN.viewport, ...(partialDict.viewport ?? {}) },
     xrModal: { ...EN.xrModal, ...(partialDict.xrModal ?? {}) },

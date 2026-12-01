@@ -29,8 +29,15 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
         setOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     window.addEventListener('mousedown', onDocDown);
-    return () => window.removeEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open]);
 
   const useDirectToggle = variant !== 'menu' && languages.length === 2;
@@ -93,7 +100,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
 
       {open && (
         <div
-          className="absolute top-11 end-0 z-50 w-44 p-1.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13131A] shadow-2xl"
+          className="absolute top-11 end-0 z-50 w-44 max-w-[calc(100vw-24px)] p-1.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13131A] shadow-2xl"
           role="menu"
         >
           <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">

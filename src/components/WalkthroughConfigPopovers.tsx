@@ -34,8 +34,9 @@ import {
   type SpatialDistanceModel,
 } from '../engine/spatialAudio';
 import type { NoGoZone, PathRoutingAlgorithm } from '../engine/navMesh';
-import type { Room, SpatialAsset } from '../types/twin';
+import type { Floor, Room, SpatialAsset, Staircase } from '../types/twin';
 import { SelectedBadgesBar } from './SelectedBadgesBar';
+import { useI18n } from '../store/useI18nStore';
 
 const DISTANCE_MODELS: Array<{ id: SpatialDistanceModel; label: string; hint: string }> = [
   { id: 'linear', label: 'Linear', hint: 'Constant drop-off to max distance' },
@@ -419,6 +420,10 @@ export interface PathFinderConfigPopoverProps {
   currentRoomId?: string | null;
   floorRooms: Room[];
   floorAssets: SpatialAsset[];
+  buildingFloors?: Floor[];
+  buildingRooms?: Room[];
+  buildingAssets?: SpatialAsset[];
+  buildingStaircases?: Staircase[];
   algorithm: PathRoutingAlgorithm;
   noGoZones: NoGoZone[];
   placingNoGo: boolean;
@@ -432,7 +437,7 @@ export interface PathFinderConfigPopoverProps {
   onRemoveNoGoZone: (id: string) => void;
   onClearNoGoZones: () => void;
   onSelectDestination: (
-    dest: { label: string; code: string; x: number; z: number; roomId?: string },
+    dest: { label: string; code: string; x: number; z: number; roomId?: string; floorId?: string },
     autoWalk: boolean
   ) => void;
   onClose: () => void;
@@ -443,6 +448,10 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
   currentRoomId,
   floorRooms,
   floorAssets,
+  buildingFloors,
+  buildingRooms,
+  buildingAssets,
+  buildingStaircases,
   algorithm,
   noGoZones,
   placingNoGo,
@@ -458,8 +467,17 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
   onSelectDestination,
   onClose,
 }) => {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'navigate' | 'config'>('navigate');
   const [search, setSearch] = useState('');
+  const hasMultiFloors = (buildingFloors?.length ?? 0) > 1;
+  const [floorScope, setFloorScope] = useState<'all' | 'floor'>(hasMultiFloors ? 'all' : 'floor');
+
+  const floorById = useMemo(() => {
+    const m = new Map<string, Floor>();
+    (buildingFloors ?? []).forEach((f) => m.set(f.id, f));
+    return m;
+  }, [buildingFloors]);
 
   const floorNoGoZones = useMemo(
     () => noGoZones.filter((z) => z.floorId === activeFloorId),
@@ -476,62 +494,98 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
 
   const navItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const roomItems = floorRooms.map((r) => ({
-      id: `rm-${r.id}`,
-      roomId: r.id,
-      kind: 'Room' as const,
-      code: r.code,
-      label: r.name,
-      grade: r.environmental?.cleanroomGrade || '',
-      isCurrent: currentRoomId === r.id,
-      x: r.x + r.width * 0.5,
-      z: r.z + r.depth * 0.5,
-      restricted: restrictedRoomIds.has(r.id),
-    }));
-    const assetItems = floorAssets.map((a) => ({
-      id: `as-${a.id}`,
-      roomId: a.roomId,
-      kind: 'Asset' as const,
-      code: a.assetId,
-      label: a.name,
-      grade: '',
-      isCurrent: false,
-      x: a.x,
-      z: a.z,
-      restricted: false,
-    }));
+    const useAllFloors = hasMultiFloors && floorScope === 'all';
+    const srcRooms = useAllFloors && buildingRooms ? buildingRooms : floorRooms;
+    const srcAssets = useAllFloors && buildingAssets ? buildingAssets : floorAssets;
+
+    const roomItems = srcRooms.map((r) => {
+      const fl = floorById.get(r.floorId);
+      const isOtherFloor = r.floorId !== activeFloorId;
+      return {
+        id: `rm-${r.id}`,
+        roomId: r.id,
+        floorId: r.floorId,
+        floorCode: fl?.code || '',
+        isOtherFloor,
+        kind: t.common.rooms,
+        code: r.code,
+        label: r.name,
+        grade: r.environmental?.cleanroomGrade || '',
+        isCurrent: currentRoomId === r.id && !isOtherFloor,
+        x: r.x + r.width * 0.5,
+        z: r.z + r.depth * 0.5,
+        restricted: restrictedRoomIds.has(r.id),
+      };
+    });
+    const assetItems = srcAssets.map((a) => {
+      const fl = floorById.get(a.floorId);
+      const isOtherFloor = a.floorId !== activeFloorId;
+      return {
+        id: `as-${a.id}`,
+        roomId: a.roomId,
+        floorId: a.floorId,
+        floorCode: fl?.code || '',
+        isOtherFloor,
+        kind: t.common.assets,
+        code: a.assetId,
+        label: a.name,
+        grade: '',
+        isCurrent: false,
+        x: a.x,
+        z: a.z,
+        restricted: false,
+      };
+    });
     return [...roomItems, ...assetItems]
       .filter(
         (it) =>
           !q ||
           it.code.toLowerCase().includes(q) ||
           it.label.toLowerCase().includes(q) ||
-          it.grade.toLowerCase().includes(q)
+          it.grade.toLowerCase().includes(q) ||
+          it.floorCode.toLowerCase().includes(q)
       )
-      .slice(0, 32);
-  }, [floorRooms, floorAssets, search, restrictedRoomIds, currentRoomId]);
+      .sort((a, b) => Number(a.isOtherFloor) - Number(b.isOtherFloor))
+      .slice(0, 48);
+  }, [
+    hasMultiFloors,
+    floorScope,
+    buildingRooms,
+    buildingAssets,
+    floorRooms,
+    floorAssets,
+    floorById,
+    activeFloorId,
+    search,
+    restrictedRoomIds,
+    currentRoomId,
+    t.common.rooms,
+    t.common.assets,
+  ]);
 
   const algoBadgeLabel =
     algorithm === 'gmp-compliant'
-      ? 'GMP Path'
+      ? t.viewport.gmpPath
       : algorithm === 'least-congested'
-        ? 'Least Congested'
-        : 'Shortest';
+        ? t.viewport.uncongestedPath
+        : t.viewport.shortestPath;
+
+  const stairCount = buildingStaircases?.length ?? 0;
 
   return (
     <div className="w-[356px] max-w-[94vw] rounded-2xl bg-[#0F1016] border border-violet-500/45 shadow-[0_14px_40px_rgba(0,0,0,0.78)] text-zinc-100 overflow-hidden">
       {/* Header + Mode Tabs */}
       <div className="px-3 py-2 border-b border-zinc-800 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-200">
-          <Route className="w-3.5 h-3.5 text-violet-400" />
-          <span>Go To &amp; Path Finder</span>
-          <span className="text-[10px] font-mono text-zinc-400">· {algoBadgeLabel}</span>
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-200 min-w-0">
+          <Route className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+          <span className="truncate">{t.viewport.goTo}</span>
+          <span className="text-[10px] font-mono text-zinc-400 shrink-0">· {algoBadgeLabel}</span>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-          aria-label="Close Path Finder"
+          className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer shrink-0"
+          aria-label={t.common.close}
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -548,8 +602,8 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
               : 'bg-[#151620] border border-zinc-800 text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          <Navigation className="w-3 h-3" />
-          <span>Destinations</span>
+          <Navigation className="w-3 h-3 shrink-0" />
+          <span>{t.viewport.destinations}</span>
         </button>
         <button
           type="button"
@@ -560,8 +614,10 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
               : 'bg-[#151620] border border-zinc-800 text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          <Ban className="w-3 h-3" />
-          <span>Routing &amp; No-Go ({floorNoGoZones.length})</span>
+          <Ban className="w-3 h-3 shrink-0" />
+          <span>
+            {t.viewport.routingNoGo} ({floorNoGoZones.length})
+          </span>
         </button>
       </div>
 
@@ -572,9 +628,9 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
             <div className="grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'gmp-compliant', label: 'GMP Path', activeCls: 'bg-violet-500/20 border-violet-400/60 text-violet-100' },
-                  { id: 'shortest', label: 'Shortest', activeCls: 'bg-cyan-500/20 border-cyan-400/60 text-cyan-100' },
-                  { id: 'least-congested', label: 'Uncongested', activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100' },
+                  { id: 'gmp-compliant', label: t.viewport.gmpPath, activeCls: 'bg-violet-500/20 border-violet-400/60 text-violet-100' },
+                  { id: 'shortest', label: t.viewport.shortestPath, activeCls: 'bg-cyan-500/20 border-cyan-400/60 text-cyan-100' },
+                  { id: 'least-congested', label: t.viewport.uncongestedPath, activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100' },
                 ] as const
               ).map((mode) => (
                 <button
@@ -588,19 +644,49 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
                   }`}
                 >
                   {mode.id === 'gmp-compliant' && <ShieldCheck className="w-3 h-3 shrink-0" />}
-                  <span>{mode.label}</span>
+                  <span className="truncate">{mode.label}</span>
                 </button>
               ))}
             </div>
 
+            {hasMultiFloors && (
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setFloorScope('all')}
+                  className={`px-2 py-1 rounded-lg border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    floorScope === 'all'
+                      ? 'bg-emerald-500/20 border-emerald-400/55 text-emerald-100'
+                      : 'bg-[#141520] border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span>{t.staircase.allBuildingFloors}</span>
+                  {stairCount > 0 && (
+                    <span className="font-mono text-[9px] text-emerald-300">({stairCount})</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFloorScope('floor')}
+                  className={`px-2 py-1 rounded-lg border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    floorScope === 'floor'
+                      ? 'bg-cyan-500/20 border-cyan-400/55 text-cyan-100'
+                      : 'bg-[#141520] border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span>{t.staircase.currentFloorTag}</span>
+                </button>
+              </div>
+            )}
+
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute start-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search room, cleanroom grade, or equipment..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#181924] border border-zinc-700/80 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-400"
+                placeholder={t.common.searchPlaceholder}
+                className="w-full ps-8 pe-2.5 py-1.5 rounded-lg bg-[#181924] border border-zinc-700/80 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -614,6 +700,22 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[10px] flex-wrap">
                     <span className="font-mono font-bold text-cyan-300">{item.code}</span>
+                    {item.floorCode && hasMultiFloors && (
+                      <span
+                        className={`px-1 py-0.2 rounded font-mono text-[9px] border ${
+                          item.isOtherFloor
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-zinc-800 border-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        {item.floorCode}
+                      </span>
+                    )}
+                    {item.isOtherFloor && (
+                      <span className="text-[9.5px] font-semibold text-emerald-400">
+                        · {t.staircase.otherFloorTag}
+                      </span>
+                    )}
                     {item.grade && (
                       <span className="text-[9.5px] font-mono text-violet-300">
                         · {item.grade}
@@ -621,7 +723,7 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
                     )}
                     {!item.grade && <span className="text-zinc-500">· {item.kind}</span>}
                     {item.isCurrent && (
-                      <span className="text-emerald-400 font-semibold">· Here</span>
+                      <span className="text-emerald-400 font-semibold">· {t.viewport.here}</span>
                     )}
                     {item.restricted && (
                       <span className="text-rose-400 font-semibold">· No-Go</span>
@@ -642,14 +744,15 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
                           x: item.x,
                           z: item.z,
                           roomId: item.roomId,
+                          floorId: item.floorId,
                         },
                         false
                       )
                     }
                     className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] font-semibold cursor-pointer"
-                    title="Highlight GMP walking path on the 3D floor"
+                    title={t.viewport.guide}
                   >
-                    Guide
+                    {t.viewport.guide}
                   </button>
                   <button
                     type="button"
@@ -662,6 +765,7 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
                           x: item.x,
                           z: item.z,
                           roomId: item.roomId,
+                          floorId: item.floorId,
                         },
                         true
                       )
@@ -671,16 +775,16 @@ export const PathFinderConfigPopover: React.FC<PathFinderConfigPopoverProps> = (
                         ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
                         : 'bg-violet-600 hover:bg-violet-500 text-white cursor-pointer'
                     }`}
-                    title="Auto-walk via GMP path, opening & closing doors, airlocks & PAL gowning"
+                    title={t.staircase.multiFloorRoute}
                   >
-                    Go To
+                    {t.viewport.goTo}
                   </button>
                 </div>
               </div>
             ))}
             {navItems.length === 0 && (
               <div className="p-4 text-center text-[11px] text-zinc-500">
-                No matching rooms or assets on this floor.
+                {t.panels.noSelection}
               </div>
             )}
           </div>

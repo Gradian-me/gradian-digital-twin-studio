@@ -58,6 +58,8 @@ import {
   type WallOpeningDropPreview,
 } from '../utils/openingPlacement';
 import { OpeningQuickBar } from './OpeningQuickBar';
+import { useI18n } from '../store/useI18nStore';
+import { computeStaircaseRawLandings } from '../engine/navMesh';
 
 export const Viewport2D: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -106,6 +108,12 @@ export const Viewport2D: React.FC = () => {
   const paintSurfaceWithMaterial = useTwinStore((s) => s.paintSurfaceWithMaterial);
   const addFlowRoute = useTwinStore((s) => s.addFlowRoute);
   const addCamera = useTwinStore((s) => s.addCamera);
+  const addStaircase = useTwinStore((s) => s.addStaircase);
+  const updateStaircase = useTwinStore((s) => s.updateStaircase);
+  const selectedStaircaseWidth = useTwinStore((s) => s.selectedStaircaseWidth);
+  const selectedStaircaseLength = useTwinStore((s) => s.selectedStaircaseLength);
+  const selectedStaircaseStyle = useTwinStore((s) => s.selectedStaircaseStyle);
+  const { t: i18n } = useI18n();
   const fiveDMode = useTwinStore((s) => s.fiveDMode);
   const fiveDBudgetFilter = useTwinStore((s) => s.fiveDBudgetFilter);
   const fiveDGlobalContingencyPct = useTwinStore((s) => s.fiveDGlobalContingencyPct);
@@ -169,6 +177,9 @@ export const Viewport2D: React.FC = () => {
     y: number;
   } | null>(null);
   const [dragOpeningSubtype, setDragOpeningSubtype] = useState<OpeningSubtype | null>(null);
+  const [stairHoverPt, setStairHoverPt] = useState<{ x: number; z: number } | null>(null);
+  const [draggingStaircaseId, setDraggingStaircaseId] = useState<string | null>(null);
+  const [hoveredStaircaseId, setHoveredStaircaseId] = useState<string | null>(null);
 
   const activeOpeningPreset = useMemo(() => {
     if (dragOpeningSubtype) {
@@ -421,6 +432,9 @@ export const Viewport2D: React.FC = () => {
       setOpeningDropPreview(null);
       setOpeningHoverPt(null);
     }
+    if (activeTool !== 'place-staircase') {
+      setStairHoverPt(null);
+    }
   }, [wallChainAnchor, activeTool]);
   const [draggingAssetId, setDraggingAssetId] = useState<string | null>(null);
   const [draggingWallHandle, setDraggingWallHandle] = useState<{ wallId: string; end: 1 | 2 } | null>(null);
@@ -633,6 +647,15 @@ export const Viewport2D: React.FC = () => {
         return;
       }
 
+      if (activeTool === 'place-staircase') {
+        const placed = addStaircase(pt.x, pt.z);
+        if (placed) {
+          setStairHoverPt(null);
+          setActiveTool('select');
+        }
+        return;
+      }
+
       if (activeTool === 'place-camera') {
         addCamera({
           floorId: activeFloorId,
@@ -748,6 +771,12 @@ export const Viewport2D: React.FC = () => {
       setOpeningHoverPt(null);
     }
 
+    if (!isReadOnly && activeTool === 'place-staircase') {
+      setStairHoverPt(pt);
+    } else if (stairHoverPt) {
+      setStairHoverPt(null);
+    }
+
     if (isPanning) {
       const dx = e.clientX - panOriginRef.current.mx;
       const dy = e.clientY - panOriginRef.current.my;
@@ -803,6 +832,11 @@ export const Viewport2D: React.FC = () => {
 
     if (draggingAssetId) {
       updateAsset(draggingAssetId, { x: pt.x, z: pt.z }, false);
+      return;
+    }
+
+    if (draggingStaircaseId) {
+      updateStaircase(draggingStaircaseId, { x: pt.x, z: pt.z });
       return;
     }
 
@@ -868,10 +902,13 @@ export const Viewport2D: React.FC = () => {
       const fl = scene.flows.find((f) => f.id === draggingFlowNode.flowId);
       if (fl) {
         const nextPts = fl.points.map((p, idx) =>
-          idx === draggingFlowNode.idx ? { x: pt.x, z: pt.z } : p
+          idx === draggingFlowNode.idx
+            ? { x: Number(pt.x.toFixed(2)), z: Number(pt.z.toFixed(2)) }
+            : p
         );
-        updateFlowRoute(fl.id, { points: nextPts });
+        updateFlowRoute(fl.id, { points: nextPts }, false);
       }
+      return;
     }
   };
 
@@ -951,7 +988,22 @@ export const Viewport2D: React.FC = () => {
     }
 
     if (draggingFlowNode) {
+      const fl = scene.flows.find((f) => f.id === draggingFlowNode.flowId);
+      if (fl) {
+        updateFlowRoute(fl.id, { points: fl.points }, true);
+      }
+      try {
+        if (svgRef.current?.hasPointerCapture(e.pointerId)) {
+          svgRef.current.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
       setDraggingFlowNode(null);
+    }
+
+    if (draggingStaircaseId) {
+      setDraggingStaircaseId(null);
     }
   };
 
@@ -1049,7 +1101,12 @@ export const Viewport2D: React.FC = () => {
     const smartRoomId = e.dataTransfer.getData('application/x-gradian-smart-room');
     if (smartRoomId) {
       const pt = screenToWorld(e.clientX, e.clientY);
-      useTwinStore.getState().addSmartRoomFromTemplate(smartRoomId, pt.x, pt.z);
+      useTwinStore.getState().openRoomDimensionsModal({
+        kind: 'smart-room',
+        templateId: smartRoomId,
+        dropX: pt.x,
+        dropZ: pt.z,
+      });
       return;
     }
     const templateId = e.dataTransfer.getData('application/x-gradian-object');
@@ -1100,6 +1157,13 @@ export const Viewport2D: React.FC = () => {
   const flows = useMemo(
     () => scene.flows.filter((f) => f.floorId === activeFloorId),
     [scene.flows, activeFloorId]
+  );
+  const floorStaircases = useMemo(
+    () =>
+      (scene.staircases ?? []).filter(
+        (st) => st.fromFloorId === activeFloorId || st.toFloorId === activeFloorId
+      ),
+    [scene.staircases, activeFloorId]
   );
   const references = useMemo(
     () => scene.references.filter((r) => r.floorId === activeFloorId && r.visible),
@@ -2272,13 +2336,22 @@ export const Viewport2D: React.FC = () => {
                     selectEntity({ type: 'flow', id: fl.id }, e.shiftKey);
                   }}
                 >
+                  {/* Wide Transparent Hit Stroke so selecting a flow line is effortless */}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={14}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
                   {/* Base Path */}
                   <path
                     d={d}
                     fill="none"
                     stroke={isModifying ? '#FFFFFF' : fl.color}
-                    strokeWidth={isModifying ? 5 : 3.2}
-                    strokeOpacity={isModifying ? 0.35 : 0.92}
+                    strokeWidth={isModifying ? 5.5 : 3.2}
+                    strokeOpacity={isModifying ? 0.45 : 0.92}
                     strokeDasharray={fl.flowType === 'airflow' ? '6 4' : undefined}
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -2305,81 +2378,22 @@ export const Viewport2D: React.FC = () => {
                     />
                   )}
 
-                  {/* Midpoint "+" Insert Node Handles in Modify Mode */}
-                  {isModifying &&
-                    fl.points.slice(0, -1).map((p, idx) => {
-                      const next = fl.points[idx + 1];
-                      const mx = ((p.x + next.x) / 2) * zoom;
-                      const mz = ((p.z + next.z) / 2) * zoom;
-                      return (
-                        <g
-                          key={`mid-${idx}`}
-                          transform={`translate(${mx}, ${mz})`}
-                          className="cursor-copy"
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            const inserted = [
-                              ...fl.points.slice(0, idx + 1),
-                              {
-                                x: Number(((p.x + next.x) / 2).toFixed(2)),
-                                z: Number(((p.z + next.z) / 2).toFixed(2)),
-                              },
-                              ...fl.points.slice(idx + 1),
-                            ];
-                            updateFlowRoute(fl.id, { points: inserted });
-                          }}
-                        >
-                          <circle r={6} fill="#18181F" stroke="#8B5CF6" strokeWidth={1.5} />
-                          <text
-                            y={3}
-                            textAnchor="middle"
-                            className="fill-violet-300 text-[10px] font-bold pointer-events-none"
-                          >
-                            +
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                  {/* Draggable Vertex Nodes (Double-click / Right-click removes node when > 2 pts) */}
-                  {fl.points.map((p, idx) => (
-                    <circle
-                      key={idx}
-                      cx={p.x * zoom}
-                      cy={p.z * zoom}
-                      r={isModifying ? 6.5 : idx === fl.points.length - 1 ? 5 : 3.5}
-                      fill={isModifying ? '#FFFFFF' : fl.color}
-                      stroke={isModifying ? '#8B5CF6' : isDarkBg ? '#111116' : '#FFFFFF'}
-                      strokeWidth={isModifying ? 2.2 : 1.2}
-                      className={isModifying ? 'cursor-move' : 'cursor-pointer'}
-                      onPointerDown={(e) => {
-                        if (!isModifying) return;
-                        e.stopPropagation();
-                        setDraggingFlowNode({ flowId: fl.id, idx });
-                      }}
-                      onDoubleClick={(e) => {
-                        if (!isModifying || fl.points.length <= 2) return;
-                        e.stopPropagation();
-                        updateFlowRoute(fl.id, {
-                          points: fl.points.filter((_, i) => i !== idx),
-                        });
-                      }}
-                      onContextMenu={(e) => {
-                        if (!isModifying || fl.points.length <= 2) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        updateFlowRoute(fl.id, {
-                          points: fl.points.filter((_, i) => i !== idx),
-                        });
-                      }}
-                    >
-                      <title>
-                        {isModifying
-                          ? `Node ${idx + 1} (${p.x}m, ${p.z}m) — Drag to move, double-click or right-click to delete`
-                          : fl.name}
-                      </title>
-                    </circle>
-                  ))}
+                  {/* Passive vertex dots when NOT actively modifying (active handles render in topmost SVG layer) */}
+                  {!isModifying &&
+                    fl.points.map((p, idx) => (
+                      <circle
+                        key={idx}
+                        cx={p.x * zoom}
+                        cy={p.z * zoom}
+                        r={idx === fl.points.length - 1 ? 5 : 3.5}
+                        fill={fl.color}
+                        stroke={isDarkBg ? '#111116' : '#FFFFFF'}
+                        strokeWidth={1.2}
+                        className="cursor-pointer"
+                      >
+                        <title>{fl.name}</title>
+                      </circle>
+                    ))}
                 </g>
               );
             })}
@@ -2587,6 +2601,240 @@ export const Viewport2D: React.FC = () => {
             );
           })}
 
+          {/* Staircases & Vertical Floor Connectors (NavMesh-Snapped) */}
+          {floorStaircases.map((st) => {
+            const isSel = selectedSet.has(`staircase:${st.id}`);
+            const isHov = hoveredStaircaseId === st.id;
+            const sw = st.width * zoom;
+            const sl = st.length * zoom;
+            const rotDeg = (st.rotationY * 180) / Math.PI;
+            const isGoingUp = st.fromFloorId === activeFloorId;
+            const otherFloorId = isGoingUp ? st.toFloorId : st.fromFloorId;
+            const otherFloor = scene.floors.find((f) => f.id === otherFloorId);
+            const steps = Math.max(6, Math.min(24, st.stepCount));
+            const landing = isGoingUp ? st.bottomLanding : st.topLanding;
+            const accentStroke = isSel ? '#8B5CF6' : isHov ? '#34D399' : '#10B981';
+
+            return (
+              <g key={`stair-2d-${st.id}`}>
+                {/* NavMesh-snapped landing beacon on the active floor */}
+                <g
+                  transform={`translate(${landing.x * zoom}, ${landing.z * zoom})`}
+                  pointerEvents="none"
+                >
+                  <circle
+                    r={Math.max(5, zoom * 0.34)}
+                    fill={st.navMeshSnapped ? 'rgba(16, 185, 129, 0.25)' : 'rgba(245, 158, 11, 0.25)'}
+                    stroke={st.navMeshSnapped ? '#10B981' : '#F59E0B'}
+                    strokeWidth={1.6}
+                    strokeDasharray="3 2"
+                  />
+                  <circle
+                    r={2.5}
+                    fill={st.navMeshSnapped ? '#34D399' : '#FBBF24'}
+                  />
+                </g>
+
+                <g
+                  transform={`translate(${st.x * zoom}, ${st.z * zoom}) rotate(${rotDeg})`}
+                  className={isReadOnly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'}
+                  onPointerEnter={() => setHoveredStaircaseId(st.id)}
+                  onPointerLeave={() =>
+                    setHoveredStaircaseId((prev) => (prev === st.id ? null : prev))
+                  }
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 || isHandMode || spacePressed || activeTool !== 'select') return;
+                    e.stopPropagation();
+                    selectEntity({ type: 'staircase', id: st.id }, e.shiftKey);
+                    if (!isReadOnly) {
+                      setDraggingStaircaseId(st.id);
+                    }
+                  }}
+                  onDoubleClick={(e) => {
+                    if (isReadOnly) return;
+                    e.stopPropagation();
+                    updateStaircase(st.id, {
+                      rotationY: (st.rotationY + Math.PI / 4) % (Math.PI * 2),
+                    });
+                  }}
+                >
+                  {/* Footprint body */}
+                  {st.style === 'spiral' ? (
+                    <>
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={Math.max(sw, sl) * 0.42}
+                        fill={isDarkBg ? '#182422' : '#ECFDF5'}
+                        fillOpacity={0.94}
+                        stroke={accentStroke}
+                        strokeWidth={isSel ? 2.6 : 1.8}
+                      />
+                      {Array.from({ length: 12 }).map((_, idx) => {
+                        const a = (idx / 12) * Math.PI * 2;
+                        const rad = Math.max(sw, sl) * 0.42;
+                        return (
+                          <line
+                            key={idx}
+                            x1={0}
+                            y1={0}
+                            x2={Math.cos(a) * rad}
+                            y2={Math.sin(a) * rad}
+                            stroke={accentStroke}
+                            strokeOpacity={0.55}
+                            strokeWidth={1}
+                          />
+                        );
+                      })}
+                      <circle cx={0} cy={0} r={Math.max(4, sw * 0.14)} fill={accentStroke} />
+                    </>
+                  ) : (
+                    <>
+                      <rect
+                        x={-sw / 2}
+                        y={-sl / 2}
+                        width={sw}
+                        height={sl}
+                        rx={3}
+                        fill={isDarkBg ? '#132220' : '#ECFDF5'}
+                        fillOpacity={0.94}
+                        stroke={accentStroke}
+                        strokeWidth={isSel ? 2.6 : 1.7}
+                      />
+                      {/* Parallel CAD step treads */}
+                      {Array.from({ length: steps - 1 }).map((_, idx) => {
+                        const ty = -sl / 2 + ((idx + 1) / steps) * sl;
+                        return (
+                          <line
+                            key={idx}
+                            x1={-sw / 2 + 2}
+                            y1={ty}
+                            x2={sw / 2 - 2}
+                            y2={ty}
+                            stroke={accentStroke}
+                            strokeOpacity={0.5}
+                            strokeWidth={0.9}
+                          />
+                        );
+                      })}
+                      {/* Central UP/DN direction line & arrowhead */}
+                      <line
+                        x1={0}
+                        y1={isGoingUp ? sl * 0.36 : -sl * 0.36}
+                        x2={0}
+                        y2={isGoingUp ? -sl * 0.36 : sl * 0.36}
+                        stroke={accentStroke}
+                        strokeWidth={1.8}
+                      />
+                      <path
+                        d={
+                          isGoingUp
+                            ? `M -5 ${-sl * 0.22} L 0 ${-sl * 0.38} L 5 ${-sl * 0.22}`
+                            : `M -5 ${sl * 0.22} L 0 ${sl * 0.38} L 5 ${sl * 0.22}`
+                        }
+                        fill="none"
+                        stroke={accentStroke}
+                        strokeWidth={1.8}
+                      />
+                    </>
+                  )}
+                  {/* Label Pill */}
+                  {zoom >= 11 && (
+                    <g transform={`translate(0, ${sl / 2 + 12})`} pointerEvents="none">
+                      <rect
+                        x={-36}
+                        y={-8}
+                        width={72}
+                        height={15}
+                        rx={4}
+                        fill={isSel ? '#6D28D9' : isDarkBg ? '#0F1B19' : '#065F46'}
+                        stroke={accentStroke}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={0}
+                        y={2.5}
+                        textAnchor="middle"
+                        fill="#ECFDF5"
+                        className="font-mono text-[8.5px] font-bold"
+                      >
+                        {st.code} {isGoingUp ? '↑' : '↓'} {otherFloor?.code ?? ''}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              </g>
+            );
+          })}
+
+          {/* Ghost Preview while placing a Staircase */}
+          {activeTool === 'place-staircase' && stairHoverPt && (() => {
+            const gw = selectedStaircaseWidth * zoom;
+            const gl = selectedStaircaseLength * zoom;
+            const landings = computeStaircaseRawLandings({
+              x: stairHoverPt.x,
+              z: stairHoverPt.z,
+              width: selectedStaircaseWidth,
+              length: selectedStaircaseLength,
+              rotationY: 0,
+              style: selectedStaircaseStyle,
+            });
+            return (
+              <g pointerEvents="none">
+                <g transform={`translate(${stairHoverPt.x * zoom}, ${stairHoverPt.z * zoom})`}>
+                  {selectedStaircaseStyle === 'spiral' ? (
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={Math.max(gw, gl) * 0.42}
+                      fill="rgba(16, 185, 129, 0.22)"
+                      stroke="#10B981"
+                      strokeWidth={2}
+                      strokeDasharray="5 3"
+                    />
+                  ) : (
+                    <rect
+                      x={-gw / 2}
+                      y={-gl / 2}
+                      width={gw}
+                      height={gl}
+                      rx={3}
+                      fill="rgba(16, 185, 129, 0.22)"
+                      stroke="#10B981"
+                      strokeWidth={2}
+                      strokeDasharray="5 3"
+                    />
+                  )}
+                  <text
+                    x={0}
+                    y={3}
+                    textAnchor="middle"
+                    fill="#34D399"
+                    className="font-mono text-[9.5px] font-bold"
+                  >
+                    {i18n.toolbar.staircase}
+                  </text>
+                </g>
+                <circle
+                  cx={landings.bottomLanding.x * zoom}
+                  cy={landings.bottomLanding.z * zoom}
+                  r={5}
+                  fill="#10B981"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                />
+                <circle
+                  cx={landings.topLanding.x * zoom}
+                  cy={landings.topLanding.z * zoom}
+                  r={5}
+                  fill="#06B6D4"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                />
+              </g>
+            );
+          })()}
+
           {/* Cameras & FOV Wedges */}
           {isLayerVisible('layer-cameras') &&
             cameras.map((cam) => {
@@ -2628,6 +2876,117 @@ export const Viewport2D: React.FC = () => {
                 </g>
               );
             })}
+
+          {/* TOPMOST INTERACTIVE FLOW NODE HANDLES OVERLAY (Always above Rooms, Assets, Staircases & Cameras so dragging is NEVER blocked!) */}
+          {!isReadOnly &&
+            showFlows &&
+            isLayerVisible('layer-flows') &&
+            visibleFlows
+              .filter((fl) => selectedSet.has(`flow:${fl.id}`) || editingFlowId === fl.id)
+              .map((fl) => (
+                <g key={`flow-handles-${fl.id}`}>
+                  {/* Midpoint "+" Insert Node Handles */}
+                  {fl.points.slice(0, -1).map((p, idx) => {
+                    const next = fl.points[idx + 1];
+                    const mx = ((p.x + next.x) / 2) * zoom;
+                    const mz = ((p.z + next.z) / 2) * zoom;
+                    return (
+                      <g
+                        key={`mid-${fl.id}-${idx}`}
+                        transform={`translate(${mx}, ${mz})`}
+                        className="cursor-copy"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          const inserted = [
+                            ...fl.points.slice(0, idx + 1),
+                            {
+                              x: Number(((p.x + next.x) / 2).toFixed(2)),
+                              z: Number(((p.z + next.z) / 2).toFixed(2)),
+                            },
+                            ...fl.points.slice(idx + 1),
+                          ];
+                          updateFlowRoute(fl.id, { points: inserted }, true);
+                        }}
+                      >
+                        <circle r={12} fill="transparent" />
+                        <circle r={6.5} fill="#18181F" stroke="#8B5CF6" strokeWidth={1.8} />
+                        <text
+                          y={3.2}
+                          textAnchor="middle"
+                          className="fill-violet-300 text-[10px] font-bold pointer-events-none select-none"
+                        >
+                          +
+                        </text>
+                        <title>Click to insert a new waypoint node</title>
+                      </g>
+                    );
+                  })}
+
+                  {/* Draggable Vertex Nodes (with generous transparent hit circle + pointer capture) */}
+                  {fl.points.map((p, idx) => {
+                    const isActiveDrag =
+                      draggingFlowNode?.flowId === fl.id && draggingFlowNode?.idx === idx;
+                    return (
+                      <g
+                        key={`node-${fl.id}-${idx}`}
+                        transform={`translate(${p.x * zoom}, ${p.z * zoom})`}
+                        className="cursor-grab active:cursor-grabbing"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          selectEntity({ type: 'flow', id: fl.id });
+                          setDraggingFlowNode({ flowId: fl.id, idx });
+                          try {
+                            svgRef.current?.setPointerCapture(e.pointerId);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        onDoubleClick={(e) => {
+                          if (fl.points.length <= 2) return;
+                          e.stopPropagation();
+                          updateFlowRoute(
+                            fl.id,
+                            { points: fl.points.filter((_, i) => i !== idx) },
+                            true
+                          );
+                        }}
+                        onContextMenu={(e) => {
+                          if (fl.points.length <= 2) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          updateFlowRoute(
+                            fl.id,
+                            { points: fl.points.filter((_, i) => i !== idx) },
+                            true
+                          );
+                        }}
+                      >
+                        <circle r={14} fill="transparent" />
+                        <circle
+                          r={isActiveDrag ? 9.5 : 7.5}
+                          fill={isActiveDrag ? '#8B5CF6' : '#FFFFFF'}
+                          stroke={isActiveDrag ? '#FFFFFF' : fl.color}
+                          strokeWidth={2.6}
+                        />
+                        <text
+                          y={3}
+                          textAnchor="middle"
+                          className={`font-mono text-[8.5px] font-extrabold pointer-events-none select-none ${
+                            isActiveDrag ? 'fill-white' : 'fill-zinc-900'
+                          }`}
+                        >
+                          {idx + 1}
+                        </text>
+                        <title>
+                          {`Node ${idx + 1} (${p.x}m, ${p.z}m) — Drag to move, double-click or right-click to delete`}
+                        </title>
+                      </g>
+                    );
+                  })}
+                </g>
+              ))}
 
           {/* Physical QR Scan Instant Target-Lock Highlight Beacon */}
           {qrHighlight && qrHighlight.floorId === activeFloorId && (
@@ -3172,7 +3531,7 @@ export const Viewport2D: React.FC = () => {
       {activeNetworkTrace && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex flex-wrap sm:flex-nowrap items-center gap-2 px-3.5 py-2 rounded-2xl border border-cyan-500/60 bg-[#0D1320]/95 text-cyan-50 shadow-2xl text-xs max-w-[94%]"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap sm:flex-nowrap items-center gap-2 px-3.5 py-2 rounded-2xl border border-cyan-500/60 bg-[#0D1320]/95 text-cyan-50 shadow-2xl text-xs max-w-[94%]"
         >
           <Route className="w-4 h-4 text-cyan-400 shrink-0" />
           <div className="min-w-0">
@@ -3212,7 +3571,7 @@ export const Viewport2D: React.FC = () => {
 
       {activeLineHighlight && !activeNetworkTrace && (
         <div
-          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border shadow-2xl text-xs max-w-[92%] ${
+          className={`absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border shadow-2xl text-xs max-w-[92%] ${
             activeLineHighlight.eligible
               ? 'bg-emerald-950/95 border-emerald-500/70 text-emerald-100'
               : 'bg-rose-950/95 border-rose-500/70 text-rose-100'
@@ -3257,7 +3616,7 @@ export const Viewport2D: React.FC = () => {
       {qrHighlight && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-3 left-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#111116]/95 border border-emerald-500/60 shadow-xl text-[11px] text-zinc-100 max-w-[calc(100%-24px)]"
+          className="absolute top-3 left-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#111116]/95 border border-emerald-500/60 shadow-xl text-[11px] text-zinc-100 max-w-[calc(100%-24px)]"
         >
           <span className="font-mono font-bold text-emerald-400 shrink-0">QR LOCK</span>
           <span className="text-zinc-500">·</span>
@@ -3788,7 +4147,7 @@ export const Viewport2D: React.FC = () => {
             style={{ left: openingContextMenu.x, top: openingContextMenu.y }}
             onPointerDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className={`absolute z-50 w-[272px] rounded-xl border shadow-2xl p-3 space-y-2.5 text-[11px] ${
+            className={`absolute z-[25] w-[272px] rounded-xl border shadow-2xl p-3 space-y-2.5 text-[11px] ${
               isDarkBg
                 ? 'bg-[#14141D] border-violet-500/50 text-zinc-100'
                 : 'bg-white border-violet-300 text-zinc-900'

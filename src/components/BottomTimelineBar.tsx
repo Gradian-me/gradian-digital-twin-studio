@@ -24,6 +24,7 @@ import {
   computeAssetFailurePredictions,
   type MaintenanceMilestone,
 } from '../utils/predictiveMaintenance';
+import { useI18n } from '../store/useI18nStore';
 
 const MIN_TS = new Date('2024-01-01').getTime();
 const DEFAULT_MAX_TS = new Date('2027-12-31').getTime();
@@ -111,6 +112,7 @@ export const BottomTimelineBar: React.FC = () => {
   const createWorkOrder = useGmpStore((s) => s.createWorkOrder);
   const personnel = useGmpStore((s) => s.personnel);
   const [drawerTab, setDrawerTab] = useState<'phases' | 'maintenance'>('phases');
+  const { t } = useI18n();
 
   const maintenanceMilestones = useMemo(
     () => computeAssetFailurePredictions(sensors, readings, scene.assets, complianceByAssetId),
@@ -587,7 +589,7 @@ export const BottomTimelineBar: React.FC = () => {
 
           {firstPersonMode && (
             <span className="hidden lg:inline text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap">
-              · WASD / Arrows to walk · Mouse drag to look
+              · {t.viewport.walkControlsHint}
             </span>
           )}
         </div>
@@ -595,12 +597,12 @@ export const BottomTimelineBar: React.FC = () => {
         {/* Center: Active Floor Summary */}
         <div className="hidden md:flex items-center gap-3 font-mono tabular-nums whitespace-nowrap">
           <span>
-            {floorStats.rooms} rooms · {formatArea(floorStats.area, scene.unitSystem)} ·{' '}
-            {floorStats.assets} assets
+            {floorStats.rooms} {t.common.rooms} · {formatArea(floorStats.area, scene.unitSystem)} ·{' '}
+            {floorStats.assets} {t.common.assets}
           </span>
           {selected.length > 0 && (
             <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-              {selected.length} selected
+              {selected.length} {t.common.active}
             </span>
           )}
         </div>
@@ -620,13 +622,13 @@ export const BottomTimelineBar: React.FC = () => {
                   ? 'text-amber-600 dark:text-amber-400 font-medium'
                   : 'text-zinc-600 dark:text-zinc-300'
               }`}
-              title="View Predictive Maintenance Milestones on 5D Timeline"
+              title={t.panels.timeline}
             >
               <Wrench className="w-3 h-3" />
               <span className="font-mono tabular-nums">
                 {urgentMilestoneCount > 0
-                  ? `${urgentMilestoneCount} maint. due`
-                  : `${timelineMilestones.length} milestones`}
+                  ? `${urgentMilestoneCount} PM`
+                  : `${timelineMilestones.length}`}
               </span>
             </button>
           )}
@@ -640,10 +642,12 @@ export const BottomTimelineBar: React.FC = () => {
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-emerald-600 dark:text-emerald-400'
             }`}
-            title="Inspect Spatial Validation Warnings"
+            title={t.panels.validation}
           >
             <AlertTriangle className="w-3 h-3" />
-            <span className="font-mono tabular-nums">{validationIssues.length} checks</span>
+            <span className="font-mono tabular-nums">
+              {validationIssues.length} {t.panels.validation}
+            </span>
           </button>
 
           <button

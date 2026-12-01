@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Floor, Opening, Room, SpatialAsset, Wall } from '../types/twin';
+import type { DigitalTwinScene, Floor, Opening, Room, SpatialAsset, Staircase, Wall } from '../types/twin';
 import { getAssetBounds } from '../utils/spatial';
 
 export type PathRoutingAlgorithm = 'gmp-compliant' | 'shortest' | 'least-congested';
@@ -174,7 +174,8 @@ export function buildFloorNavMesh(
   openings: Opening[],
   assets: SpatialAsset[],
   cellSize = 0.35,
-  agentRadius = 0.24
+  agentRadius = 0.24,
+  staircases?: Staircase[]
 ): FloorNavMesh {
   const width = Math.max(4, floor.width);
   const depth = Math.max(4, floor.depth);
@@ -217,6 +218,39 @@ export function buildFloorNavMesh(
       halfDepth: Math.max(0.95, host.thickness + agentRadius + 0.48),
     });
   });
+
+  const floorStairLandingPads: { x: number; z: number; radius: number }[] = [];
+  if (staircases && staircases.length > 0) {
+    for (let i = 0; i < staircases.length; i++) {
+      const st = staircases[i];
+      if (st.fromFloorId === floor.id) {
+        const raw = st.bottomLanding ?? computeStaircaseRawLandings(st).bottomLanding;
+        floorStairLandingPads.push({
+          x: raw.x,
+          z: raw.z,
+          radius: Math.max(0.95, st.width * 0.58),
+        });
+      }
+      if (st.toFloorId === floor.id) {
+        const raw = st.topLanding ?? computeStaircaseRawLandings(st).topLanding;
+        floorStairLandingPads.push({
+          x: raw.x,
+          z: raw.z,
+          radius: Math.max(0.95, st.width * 0.58),
+        });
+      }
+    }
+  }
+
+  const isInsideAnyStairLanding = (wx: number, wz: number) => {
+    for (let i = 0; i < floorStairLandingPads.length; i++) {
+      const pad = floorStairLandingPads[i];
+      const dx = wx - pad.x;
+      const dz = wz - pad.z;
+      if (dx * dx + dz * dz <= pad.radius * pad.radius) return true;
+    }
+    return false;
+  };
 
   const isInsideAnyDoorPortal = (wx: number, wz: number) => {
     for (let i = 0; i < doorPortals.length; i++) {
@@ -268,7 +302,7 @@ export function buildFloorNavMesh(
         continue;
       }
 
-      if (isInsideAnyDoorPortal(wx, wz)) {
+      if (isInsideAnyDoorPortal(wx, wz) || isInsideAnyStairLanding(wx, wz)) {
         grid[idx] = 1;
         walkableCount++;
         continue;
@@ -826,7 +860,11 @@ export function buildFloorNavMesh(
  * Generates a single merged, high-performance BufferGeometry for visualizing
  * the walkable NavMesh surface in 3D (violet translucent walkable polygons + subtle wireframe).
  */
-export function buildNavMeshVisualGroup(navMesh: FloorNavMesh, yOffset = 0.09): THREE.Group {
+export function buildNavMeshVisualGroup(
+  navMesh: FloorNavMesh,
+  yOffset = 0.09,
+  floorStaircases?: Staircase[]
+): THREE.Group {
   const group = new THREE.Group();
   const positions: number[] = [];
   const cs = navMesh.cellSize;
@@ -872,6 +910,44 @@ export function buildNavMeshVisualGroup(navMesh: FloorNavMesh, yOffset = 0.09): 
     wireMesh.position.y = 0.005;
     wireMesh.renderOrder = 9;
     group.add(wireMesh);
+  }
+
+  // Highlight NavMesh-snapped vertical staircase transition nodes
+  if (floorStaircases && floorStaircases.length > 0) {
+    const ringGeo = new THREE.RingGeometry(0.36, 0.56, 24);
+    const coreGeo = new THREE.CircleGeometry(0.24, 20);
+    const upMat = new THREE.MeshBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const downMat = new THREE.MeshBasicMaterial({
+      color: '#06B6D4',
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    for (let i = 0; i < floorStaircases.length; i++) {
+      const st = floorStaircases[i];
+      const isOrigin = st.fromFloorId === navMesh.floorId;
+      const pt = isOrigin ? st.bottomLanding : st.topLanding;
+      if (!pt) continue;
+      const mat = isOrigin ? upMat : downMat;
+      const ring = new THREE.Mesh(ringGeo, mat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(pt.x, yOffset + 0.03, pt.z);
+      ring.renderOrder = 12;
+      group.add(ring);
+
+      const core = new THREE.Mesh(coreGeo, mat);
+      core.rotation.x = -Math.PI / 2;
+      core.position.set(pt.x, yOffset + 0.032, pt.z);
+      core.renderOrder = 12;
+      group.add(core);
+    }
   }
 
   return group;
@@ -1057,4 +1133,353 @@ export function planGmpRoute(
     passesThroughPal,
   };
 }
+
+/**
+ * Computes raw geometric bottom & top landing coordinates in world (x, z) space
+ * for a staircase based on its center, width, length, rotationY, and style.
+ */
+export function computeStaircaseRawLandings(
+  stair: Pick<Staircase, 'x' | 'z' | 'width' | 'length' | 'rotationY' | 'style'>
+): { bottomLanding: { x: number; z: number }; topLanding: { x: number; z: number } } {
+  const cos = Math.cos(stair.rotationY);
+  const sin = Math.sin(stair.rotationY);
+  // Local +Z is forward direction of ascent; local +X is right
+  const toWorld = (lx: number, lz: number) => ({
+    x: Number((stair.x + lx * cos + lz * sin).toFixed(2)),
+    z: Number((stair.z - lx * sin + lz * cos).toFixed(2)),
+  });
+
+  const halfL = stair.length * 0.5;
+  const landingOffset = 0.55;
+
+  if (stair.style === 'u-shaped') {
+    const sideOffset = stair.width * 0.28;
+    return {
+      bottomLanding: toWorld(-sideOffset, -(halfL + landingOffset)),
+      topLanding: toWorld(sideOffset, -(halfL + landingOffset)),
+    };
+  }
+  if (stair.style === 'l-shaped') {
+    return {
+      bottomLanding: toWorld(-stair.width * 0.2, -(halfL + landingOffset)),
+      topLanding: toWorld(stair.width * 0.5 + landingOffset, halfL * 0.45),
+    };
+  }
+  if (stair.style === 'spiral') {
+    const r = Math.max(stair.width, stair.length) * 0.5 + 0.45;
+    return {
+      bottomLanding: toWorld(0, -r),
+      topLanding: toWorld(r, 0),
+    };
+  }
+  // straight & cleanroom-core
+  return {
+    bottomLanding: toWorld(0, -(halfL + landingOffset)),
+    topLanding: toWorld(0, halfL + landingOffset),
+  };
+}
+
+/**
+ * Snaps both bottom (lower floor) and top (upper floor) landings of a staircase
+ * onto the nearest guaranteed walkable NavMesh cells of each connected floor.
+ */
+export function snapStaircaseToNavMesh(
+  stair: Pick<Staircase, 'x' | 'z' | 'width' | 'length' | 'rotationY' | 'style'>,
+  fromNavMesh: FloorNavMesh | null,
+  toNavMesh: FloorNavMesh | null
+): {
+  bottomLanding: { x: number; z: number };
+  topLanding: { x: number; z: number };
+  navMeshSnapped: boolean;
+} {
+  const raw = computeStaircaseRawLandings(stair);
+  let bottomSnapped = raw.bottomLanding;
+  let topSnapped = raw.topLanding;
+  let bottomOk = false;
+  let topOk = false;
+
+  if (fromNavMesh) {
+    const candidate = fromNavMesh.findNearestWalkable(raw.bottomLanding.x, raw.bottomLanding.z);
+    if (Math.hypot(candidate.x - raw.bottomLanding.x, candidate.z - raw.bottomLanding.z) <= 3.6) {
+      bottomSnapped = { x: Number(candidate.x.toFixed(2)), z: Number(candidate.z.toFixed(2)) };
+      bottomOk = true;
+    } else {
+      bottomSnapped = { x: Number(candidate.x.toFixed(2)), z: Number(candidate.z.toFixed(2)) };
+      bottomOk = fromNavMesh.isWalkable(candidate.x, candidate.z);
+    }
+  }
+
+  if (toNavMesh) {
+    const candidate = toNavMesh.findNearestWalkable(raw.topLanding.x, raw.topLanding.z);
+    if (Math.hypot(candidate.x - raw.topLanding.x, candidate.z - raw.topLanding.z) <= 3.6) {
+      topSnapped = { x: Number(candidate.x.toFixed(2)), z: Number(candidate.z.toFixed(2)) };
+      topOk = true;
+    } else {
+      topSnapped = { x: Number(candidate.x.toFixed(2)), z: Number(candidate.z.toFixed(2)) };
+      topOk = toNavMesh.isWalkable(candidate.x, candidate.z);
+    }
+  }
+
+  return {
+    bottomLanding: bottomSnapped,
+    topLanding: topSnapped,
+    navMeshSnapped: Boolean((fromNavMesh ? bottomOk : true) && (toNavMesh ? topOk : true)),
+  };
+}
+
+/**
+ * Evaluates whether world point (wx, wz) lies on a staircase footprint and returns
+ * normalized vertical progress t in [0, 1] along the stair run plus world Y elevation.
+ */
+export function evaluateStaircaseElevationAtPoint(
+  stair: Staircase,
+  wx: number,
+  wz: number,
+  fromElevation: number,
+  toElevation: number
+): { onStair: boolean; progress: number; elevationY: number } {
+  const dx = wx - stair.x;
+  const dz = wz - stair.z;
+  const cos = Math.cos(-stair.rotationY);
+  const sin = Math.sin(-stair.rotationY);
+  const lx = dx * cos + dz * sin;
+  const lz = -dx * sin + dz * cos;
+
+  const halfW = stair.width * 0.5 + 0.15;
+  const halfL = stair.length * 0.5 + 0.15;
+  if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
+    return { onStair: false, progress: 0, elevationY: fromElevation };
+  }
+
+  const rawT = Math.max(0, Math.min(1, (lz + stair.length * 0.5) / Math.max(0.5, stair.length)));
+  return {
+    onStair: true,
+    progress: rawT,
+    elevationY: fromElevation + (toElevation - fromElevation) * rawT,
+  };
+}
+
+export type MultiFloorRouteLeg =
+  | {
+      kind: 'walk';
+      floorId: string;
+      plan: GmpRoutePlan;
+    }
+  | {
+      kind: 'staircase';
+      staircase: Staircase;
+      fromFloorId: string;
+      toFloorId: string;
+      direction: 'up' | 'down';
+      entryPt: { x: number; z: number };
+      exitPt: { x: number; z: number };
+      fromElevation: number;
+      toElevation: number;
+    };
+
+export interface MultiFloorRoutePlan {
+  legs: MultiFloorRouteLeg[];
+  isMultiFloor: boolean;
+  totalDistanceM: number;
+  floorCodes: string[];
+  summary: string;
+}
+
+/**
+ * Plans a full single-floor OR multi-floor GMP route across connected floors via
+ * NavMesh-snapped staircases. Uses BFS over the building's staircase graph to find
+ * the shortest vertical floor chain, then runs `planGmpRoute` on each traversed floor.
+ */
+export function planMultiFloorGmpRoute(
+  scene: DigitalTwinScene,
+  startFloorId: string,
+  startX: number,
+  startZ: number,
+  targetFloorId: string,
+  targetX: number,
+  targetZ: number,
+  options?: PathFindOptions & { activeFloorNavMesh?: FloorNavMesh | null }
+): MultiFloorRoutePlan {
+  const allStaircases = scene.staircases ?? [];
+  const floorById = new Map<string, Floor>();
+  scene.floors.forEach((f) => floorById.set(f.id, f));
+
+  const getOrBuildNavMesh = (floorId: string): FloorNavMesh | null => {
+    if (floorId === startFloorId && options?.activeFloorNavMesh) {
+      return options.activeFloorNavMesh;
+    }
+    const fl = floorById.get(floorId);
+    if (!fl) return null;
+    return buildFloorNavMesh(fl, scene.walls, scene.openings, scene.assets, 0.35, 0.24, allStaircases);
+  };
+
+  const pathLen = (pts: { x: number; z: number }[]) => {
+    let d = 0;
+    for (let i = 1; i < pts.length; i++) {
+      d += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    }
+    return d;
+  };
+
+  // Same floor — direct GMP plan
+  if (startFloorId === targetFloorId) {
+    const nm = getOrBuildNavMesh(startFloorId);
+    const floorRooms = scene.rooms.filter((r) => r.floorId === startFloorId);
+    const plan = planGmpRoute(nm, startX, startZ, targetX, targetZ, floorRooms, options);
+    const flCode = floorById.get(startFloorId)?.code ?? startFloorId;
+    return {
+      legs: [{ kind: 'walk', floorId: startFloorId, plan }],
+      isMultiFloor: false,
+      totalDistanceM: Number(pathLen(plan.points).toFixed(1)),
+      floorCodes: [flCode],
+      summary: plan.gmpProtocolSummary,
+    };
+  }
+
+  // BFS across staircases to find floor transition chain
+  interface Edge {
+    staircase: Staircase;
+    nextFloorId: string;
+  }
+  const adj = new Map<string, Edge[]>();
+  for (const st of allStaircases) {
+    if (!adj.has(st.fromFloorId)) adj.set(st.fromFloorId, []);
+    if (!adj.has(st.toFloorId)) adj.set(st.toFloorId, []);
+    adj.get(st.fromFloorId)!.push({ staircase: st, nextFloorId: st.toFloorId });
+    adj.get(st.toFloorId)!.push({ staircase: st, nextFloorId: st.fromFloorId });
+  }
+
+  const visited = new Set<string>([startFloorId]);
+  const parent = new Map<string, { prevFloorId: string; staircase: Staircase }>();
+  const queue: string[] = [startFloorId];
+  let foundChain = false;
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur === targetFloorId) {
+      foundChain = true;
+      break;
+    }
+    const edges = adj.get(cur) ?? [];
+    // Prefer staircase closest to current start position when expanding from startFloorId
+    const sortedEdges =
+      cur === startFloorId
+        ? [...edges].sort((a, b) => {
+            const pa = a.staircase.fromFloorId === cur ? a.staircase.bottomLanding : a.staircase.topLanding;
+            const pb = b.staircase.fromFloorId === cur ? b.staircase.bottomLanding : b.staircase.topLanding;
+            return (
+              Math.hypot((pa?.x ?? a.staircase.x) - startX, (pa?.z ?? a.staircase.z) - startZ) -
+              Math.hypot((pb?.x ?? b.staircase.x) - startX, (pb?.z ?? b.staircase.z) - startZ)
+            );
+          })
+        : edges;
+
+    for (const edge of sortedEdges) {
+      if (!visited.has(edge.nextFloorId)) {
+        visited.add(edge.nextFloorId);
+        parent.set(edge.nextFloorId, { prevFloorId: cur, staircase: edge.staircase });
+        queue.push(edge.nextFloorId);
+      }
+    }
+  }
+
+  if (!foundChain) {
+    return {
+      legs: [],
+      isMultiFloor: true,
+      totalDistanceM: 0,
+      floorCodes: [floorById.get(startFloorId)?.code ?? startFloorId, floorById.get(targetFloorId)?.code ?? targetFloorId],
+      summary: 'No staircase connects these floors — place a Staircase tool connector first',
+    };
+  }
+
+  // Reconstruct staircase transitions
+  const transitions: { fromFloorId: string; toFloorId: string; staircase: Staircase }[] = [];
+  let cursor = targetFloorId;
+  while (cursor !== startFloorId) {
+    const p = parent.get(cursor)!;
+    transitions.push({ fromFloorId: p.prevFloorId, toFloorId: cursor, staircase: p.staircase });
+    cursor = p.prevFloorId;
+  }
+  transitions.reverse();
+
+  const legs: MultiFloorRouteLeg[] = [];
+  const floorCodes: string[] = [];
+  let curFloorId = startFloorId;
+  let curX = startX;
+  let curZ = startZ;
+  let totalDist = 0;
+  let curGowned = Boolean(options?.isGowned);
+
+  for (const tr of transitions) {
+    const fromFl = floorById.get(tr.fromFloorId);
+    const toFl = floorById.get(tr.toFloorId);
+    const fromElev = fromFl?.elevation ?? 0;
+    const toElev = toFl?.elevation ?? 4;
+    const goingUp = tr.staircase.fromFloorId === tr.fromFloorId;
+    const rawEntry = goingUp ? tr.staircase.bottomLanding : tr.staircase.topLanding;
+    const rawExit = goingUp ? tr.staircase.topLanding : tr.staircase.bottomLanding;
+
+    const originNm = getOrBuildNavMesh(curFloorId);
+    const destNm = getOrBuildNavMesh(tr.toFloorId);
+    const entryPt = originNm
+      ? originNm.findNearestWalkable(rawEntry?.x ?? tr.staircase.x, rawEntry?.z ?? tr.staircase.z)
+      : rawEntry ?? { x: tr.staircase.x, z: tr.staircase.z };
+    const exitPt = destNm
+      ? destNm.findNearestWalkable(rawExit?.x ?? tr.staircase.x, rawExit?.z ?? tr.staircase.z)
+      : rawExit ?? { x: tr.staircase.x, z: tr.staircase.z };
+
+    const floorRooms = scene.rooms.filter((r) => r.floorId === curFloorId);
+    const walkPlan = planGmpRoute(originNm, curX, curZ, entryPt.x, entryPt.z, floorRooms, {
+      ...options,
+      isGowned: curGowned,
+    });
+    legs.push({ kind: 'walk', floorId: curFloorId, plan: walkPlan });
+    totalDist += pathLen(walkPlan.points);
+    if (fromFl && floorCodes[floorCodes.length - 1] !== fromFl.code) {
+      floorCodes.push(fromFl.code);
+    }
+
+    legs.push({
+      kind: 'staircase',
+      staircase: tr.staircase,
+      fromFloorId: tr.fromFloorId,
+      toFloorId: tr.toFloorId,
+      direction: toElev >= fromElev ? 'up' : 'down',
+      entryPt,
+      exitPt,
+      fromElevation: fromElev,
+      toElevation: toElev,
+    });
+    totalDist += Math.hypot(tr.staircase.length, Math.abs(toElev - fromElev));
+
+    curFloorId = tr.toFloorId;
+    curX = exitPt.x;
+    curZ = exitPt.z;
+  }
+
+  // Final walk leg on target floor
+  const targetNm = getOrBuildNavMesh(targetFloorId);
+  const targetRooms = scene.rooms.filter((r) => r.floorId === targetFloorId);
+  const finalPlan = planGmpRoute(targetNm, curX, curZ, targetX, targetZ, targetRooms, {
+    ...options,
+    isGowned: curGowned,
+  });
+  legs.push({ kind: 'walk', floorId: targetFloorId, plan: finalPlan });
+  totalDist += pathLen(finalPlan.points);
+  const targetFl = floorById.get(targetFloorId);
+  if (targetFl && floorCodes[floorCodes.length - 1] !== targetFl.code) {
+    floorCodes.push(targetFl.code);
+  }
+
+  const stairCodes = transitions.map((tr) => tr.staircase.code).join(' → ');
+  return {
+    legs,
+    isMultiFloor: true,
+    totalDistanceM: Number(totalDist.toFixed(1)),
+    floorCodes,
+    summary: `Multi-Floor GMP Route (${floorCodes.join(' → ')} via ${stairCodes})`,
+  };
+}
+
 

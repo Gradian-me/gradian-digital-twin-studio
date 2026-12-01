@@ -223,7 +223,7 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
         {/* Name + Explicit Online/Offline status next to avatar */}
         {!compact && (
           <div className="hidden md:flex flex-col items-start leading-tight max-w-[118px] min-w-0">
-            <span className="text-[11.5px] font-semibold text-zinc-900 dark:text-zinc-100 truncate w-full text-left">
+            <span className="text-[11.5px] font-semibold text-zinc-900 dark:text-zinc-100 truncate w-full text-start">
               {displayName}
             </span>
             <span
@@ -250,7 +250,7 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
       {menuOpen && (
         <div
           role="menu"
-          className="absolute right-0 top-full mt-2 w-76 rounded-2xl bg-white dark:bg-[#15151C] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden z-50"
+          className="absolute end-0 top-full mt-2 w-76 max-w-[calc(100vw-24px)] max-h-[calc(100vh-76px)] overflow-y-auto rounded-2xl bg-white dark:bg-[#15151C] border border-zinc-200 dark:border-zinc-800 shadow-2xl z-50"
         >
           {/* Profile Header */}
           <div className="p-3.5 bg-zinc-50 dark:bg-[#1A1A24] border-b border-zinc-200 dark:border-zinc-800 space-y-2.5">
